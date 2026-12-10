@@ -1,51 +1,46 @@
-# Agent Instructions
+# Porthole
 
-This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
+Android host for ARM64 Linux workspaces and services, built on a fork of Appine. AGPL-3.0. The [README](README.md) owns the toolchain and build steps; [settings.gradle.kts](settings.gradle.kts) owns the module list; [UPSTREAM.md](UPSTREAM.md) owns the Appine provenance.
 
-> **Architecture in one line:** Issues live in a local Dolt database
-> (`.beads/dolt/`); cross-machine sync uses `bd dolt push/pull` (a
-> git-compatible protocol), stored under `refs/dolt/data` on your git
-> remote — separate from `refs/heads/*` where your code lives.
-> `.beads/issues.jsonl` is a passive export, not the wire protocol.
->
-> See [sync-concepts](https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md)
-> for the one-screen overview and anti-patterns (don't treat JSONL as the
-> source of truth; don't `bd import` during normal operation; don't
-> reach for third-party Dolt hosting before trying the default).
+## Runtime and JNI
 
-## Quick Reference
+| Path | Owns |
+| --- | --- |
+| `vendor/appine/` | Submodule: the runtime (Rust kernel, translator, Android host crate) on the `porthole` branch of [Ferngeist/appine](https://github.com/Ferngeist/appine/tree/porthole). |
+| `native/` | The Kotlin `Native*` JNI objects (`native/kotlin`) and the Cargo builds of `libappine.so`. See its [README](native/README.md). |
 
-```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work atomically
-bd close <id>         # Complete work
-bd dolt push          # Push beads data to remote
+- **Runtime changes** are conventional commits on the fork's `porthole` branch, pushed there first; then bump the submodule here in its own commit. The fork's history is the patch list against upstream, so each commit stays focused and builds.
+- **JNI contract:** Rust exports `Java_io_github_mthli_appine_<Object>_<method>`, so any app staging `native/kotlin` keeps the namespace `io.github.mthli.appine` and enables `buildFeatures.buildConfig`. Change a native signature on both sides together, then confirm every Kotlin `external fun` appears in `llvm-nm -D --defined-only` of the built library.
+- **Two builds:** `buildPortholeAppine` (no features) is what the app ships; `buildAppine` (`test-hooks`, `borrow-check`) is for debug and verification only.
+- **Isolation is the security boundary.** Guest code runs in an `isolatedProcess` worker that reaches the inode store only through the broker: guest inode numbers in, individual object descriptors out. Every new store capability travels as a broker op; the worker never receives a host path or a directory descriptor.
+
+## Coding and tests
+
+- Follow `.editorconfig`, `detekt.yml` and the Konsist rules in `konsist/`, which discover every top-level module with a `src/` directory. Keep packages aligned to directories, imports explicit, and non-Compose functions within 60 lines, split by responsibility.
+- Handle errors at the boundary that can act on them, with explicit success and cleanup paths. Comments state the constraint the code cannot show.
+- Each test guards a named behaviour against a credible regression that no other test already catches, through the real interface. Deterministic JVM coverage goes in `src/test`; Android-only behaviour (Binder, worker death, relay teardown) in `src/androidTest`. Compiling instrumentation is not running it.
+
+## Verification
+
+Run focused checks on the change and its callers, then the gate from the repository root:
+
+```sh
+./gradlew --continue detekt ktlintCheck lint test :native:buildPortholeAppine
 ```
 
-## Non-Interactive Shell Commands
+`test` runs the JVM tests, including the Konsist rules (`:konsist:test`). Run `:konsist:test` on its own after any Kotlin change, even when the rest of the check is narrow.
 
-**ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.
+- Fix findings in scope. Thresholds, baselines, exclusions and suppressions stay as they are; report pre-existing findings separately.
+- Runtime changes also run the host tests in the fork: `CFLAGS=-Wno-unused-variable cargo test --locked --workspace --exclude appine-android --no-fail-fast` from `vendor/appine`. Upstream's `mm::tests::extent_recall_and_materialize_roll_back_across_leaves` fails and `vfs::store::tests::checkpoints_run_in_the_background` is timing-dependent on x86_64; report changes against that baseline.
+- **Devices need explicit authorization:** boot an emulator, install an APK, or drive a phone only when asked. Device evidence names the model, Android version and the APK's SHA-256.
 
-Shell commands like `cp`, `mv`, and `rm` may be aliased to include `-i` (interactive) mode on some systems, causing the agent to hang indefinitely waiting for y/n input.
+## Guardrails and handoff
 
-**Use these forms instead:**
-```bash
-# Force overwrite without prompting
-cp -f source dest           # NOT: cp source dest
-mv -f source dest           # NOT: mv source dest
-rm -f file                  # NOT: rm file
-
-# For recursive operations
-rm -rf directory            # NOT: rm -r directory
-cp -rf source dest          # NOT: cp -r source dest
-```
-
-**Other commands that may prompt:**
-- `scp` - use `-o BatchMode=yes` for non-interactive
-- `ssh` - use `-o BatchMode=yes` to fail instead of prompting
-- `apt-get` - use `-y` flag
-- `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
+- **Public repository:** everything pushed is public at once. Keep local paths, private repository names, credentials and personal data out of code, docs, commits and Beads issues.
+- **Secrets:** signing keys, `local.properties`, APKs, Alpine seeds, workload data and scratch output stay out of Git.
+- **Git:** commit, push, rebase or force-push here or on the fork, and `bd dolt push`, only on explicit request. Commit messages follow `type(scope): imperative summary`.
+- **Shell:** `cp`, `mv` and `rm` may be aliased to prompt, and the alias wins over `-f`. Once the operation itself is authorized, call the binary directly (`command cp -f`), and restore tracked files with `git checkout -- <path>`.
+- **Handoff:** lead with the outcome; name the checks run and their results, what was not run, and the remaining risk. Durable follow-ups go in Beads.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:46cd31e7 -->
 ## Beads Issue Tracker
