@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "porthole",
+  "project_id": "5bd2f5b3-d8a9-4e8e-b7e3-986aa729b183"
+}
