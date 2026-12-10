@@ -1,0 +1,4 @@
+[submodule "vendor/appine"]
+	path = vendor/appine
+	url = https://github.com/Ferngeist/appine.git
+	branch = porthole
