@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 rootProject.name = "porthole"
 
 include(":native")
+include(":konsist")
