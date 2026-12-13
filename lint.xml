@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Version-update nagging does not belong in the commit gate; AGP upgrades are deliberate. -->
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <!-- Same rationale: dependency upgrades are deliberate, not gate fodder (e.g. fresh BOM publishes). -->
+    <issue id="GradleDependency" severity="ignore" />
+    <!-- Localization checks -->
+    <issue id="MissingTranslation" severity="error" />
+    <issue id="ExtraTranslation" severity="warning" />
+    <issue id="ImpliedQuantity" severity="warning" />
+    <issue id="MissingQuantity" severity="error" />
+    <issue id="UnusedQuantity" severity="warning" />
+</lint>

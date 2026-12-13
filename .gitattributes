@@ -1,0 +1,4 @@
+# Windows scripts keep CRLF in the working tree; Git stores LF.
+*.bat text eol=crlf
+gradlew text eol=lf
+*.jar binary
