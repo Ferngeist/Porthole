@@ -16,4 +16,15 @@ class WorkspaceExitReasonTest {
         assertEquals("Android ran out of memory.", exitReasonText(ApplicationExitInfo.REASON_LOW_MEMORY))
         assertEquals("Stopped by Android (reason 99).", exitReasonText(99))
     }
+
+    @Test
+    fun namesTheMemoryLimitOnlyForSigkillExits() {
+        assertEquals(
+            "Killed. If it ran out of memory, workspaces share 2048 MB.",
+            killedReason(137, 2048L * 1024 * 1024),
+        )
+        assertEquals(killedReason(137, 1L shl 30), killedReason(-9, 1L shl 30))
+        assertEquals(null, killedReason(1, 2048L * 1024 * 1024))
+        assertEquals(null, killedReason(-15, 2048L * 1024 * 1024))
+    }
 }

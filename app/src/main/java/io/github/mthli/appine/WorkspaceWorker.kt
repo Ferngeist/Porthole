@@ -176,14 +176,17 @@ internal class WorkspaceWorker private constructor(
         get() = dead.count == 0L || worker?.isBinderAlive == false
 
     @Synchronized
-    fun openJobsIfNeeded() {
+    fun openJobsIfNeeded(memoryLimit: Long) {
         check(!closing && action == 0)
         if (jobsReady) return
         val remote = checkNotNull(worker)
         val storage = broker ?: WorkspaceNative.Broker(store.path, remote, uid).also { broker = it }
         jobRequest(
             WorkerJobProtocol.INIT,
-            Bundle().apply { putBinder("store", storage.endpoint) },
+            Bundle().apply {
+                putBinder("store", storage.endpoint)
+                putLong("memoryLimit", memoryLimit)
+            },
             WORKER_INIT_TIMEOUT_MS,
         )
         jobsReady = true
@@ -196,6 +199,7 @@ internal class WorkspaceWorker private constructor(
         stop: Boolean,
         argv: Array<String>?,
         cwd: String,
+        memoryLimit: Long = 0,
     ): Bundle {
         check(jobsReady && !closing)
         return jobRequest(
@@ -208,6 +212,7 @@ internal class WorkspaceWorker private constructor(
                     putStringArray("argv", argv)
                     putString("cwd", cwd)
                 }
+                if (memoryLimit > 0) putLong("memoryLimit", memoryLimit)
             },
             WORKER_REQUEST_TIMEOUT_MS,
         )

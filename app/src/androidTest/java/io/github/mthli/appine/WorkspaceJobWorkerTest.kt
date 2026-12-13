@@ -1,10 +1,12 @@
 package io.github.mthli.appine
 
+import android.app.ActivityManager
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -33,6 +35,27 @@ class WorkspaceJobWorkerTest {
                     .until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
             assertEquals(WorkerJobProtocol.EXITED, frame.getInt("state"))
             assertEquals(0, frame.getInt("exit"))
+        }
+
+    @Test
+    fun hostMemoryLimitEndsTheGuestHogAndKeepsTheWorker() =
+        withWorker { worker ->
+            // A phone short of memory lets Android's killer act before the guest's, which is not under test.
+            val info = ActivityManager.MemoryInfo()
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+            assumeTrue("needs 1.5 GiB free", info.availMem - info.threshold > 1536L * 1024 * 1024)
+            // The pool's limit arrives with each step; dd's 768 MiB buffer is over it at once.
+            val script = "dd if=/dev/zero of=/dev/null bs=768M count=1000 2>/dev/null; echo rc=${'$'}?"
+            val hog = Reader(worker, "hog", arrayOf("/bin/sh", "-c", script), memoryLimit = 512L * 1024 * 1024)
+            assertTrue(hog.step().getLong("memoryUsed") > 0)
+            val ended = hog.until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
+            assertEquals(WorkerJobProtocol.EXITED, ended.getInt("state"))
+            assertEquals("rc=137\n", hog.output.toString())
+            val after =
+                Reader(worker, "after", arrayOf("/bin/sh", "-c", "exit 3"))
+                    .until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
+            assertEquals(3, after.getInt("exit"))
         }
 
     @Test
@@ -214,7 +237,7 @@ class WorkspaceJobWorkerTest {
         try {
             check(LocalWorkspace(context).create(name))
             WorkspaceWorker.bind(context, store).use {
-                it.openJobsIfNeeded()
+                it.openJobsIfNeeded(0)
                 block(it)
             }
         } finally {
@@ -228,13 +251,14 @@ class WorkspaceJobWorkerTest {
         private val id: String,
         private var argv: Array<String>?,
         private val cwd: String = ".",
+        private val memoryLimit: Long = 0,
     ) {
         var offset = 0L
             private set
         val output = ByteArrayOutputStream()
 
         fun step(stop: Boolean = false): Bundle {
-            val frame = worker.stepJob(id, offset, stop, argv, cwd)
+            val frame = worker.stepJob(id, offset, stop, argv, cwd, memoryLimit)
             argv = null
             val bytes = requireNotNull(frame.getByteArray("output"))
             offset = frame.getLong("offset") + bytes.size

@@ -106,20 +106,27 @@ internal class AppineWorkerJobs(
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val jobs = mutableMapOf<String, Job>()
     private var machine = 0L
+    private var memoryUsed = 0L
     private val buffer = ByteArray(64 * 1024)
 
     fun init(
         endpoint: IBinder,
+        memoryLimit: Long,
         reply: (Bundle) -> Unit,
     ) = execute {
         if (machine == 0L) {
             NativeLibrary.ensureLoaded()
-            machine = WorkspaceNative.start(WorkspaceNative.Client(endpoint))
+            machine = WorkspaceNative.start(WorkspaceNative.Client(endpoint), memoryLimit)
             check(machine != 0L)
             executor.scheduleWithFixedDelay({ guarded { drain() } }, 0, JOB_POLL_INTERVAL_MS, MILLISECONDS)
         }
         reply(Bundle())
     }
+
+    fun trimMemory() =
+        execute {
+            if (machine != 0L) NativeMachine.trimMemory(machine)
+        }
 
     fun step(
         request: Bundle,
@@ -136,9 +143,12 @@ internal class AppineWorkerJobs(
                 Job(WorkspaceJobNative.spawn(machine, argv, cwd))
             }
         if (request.getBoolean("stop")) job.stop = true
+        val limit = request.getLong("memoryLimit")
+        if (limit > 0) memoryUsed = WorkspaceNative.setMemoryLimit(machine, limit)
         val slice = job.tail.read(offset, WorkerJobProtocol.CHUNK)
         reply(
             Bundle().apply {
+                putLong("memoryUsed", memoryUsed)
                 putInt("state", job.state)
                 putLong("offset", slice.offset)
                 putByteArray("output", slice.bytes)

@@ -15,6 +15,23 @@ private const val REASON_USER_STOPPED = 11
 private const val REASON_FREEZER = 14
 private const val REASON_PACKAGE_UPDATED = 16
 private const val EXIT_RECORDS = 16
+private const val SIGKILL = 9
+private const val SHELL_SIGNAL = 128
+private const val MIB = 1024 * 1024
+
+/**
+ * The workspace's OOM killer ends a program with SIGKILL: the worker reports that as -9, or as 137
+ * when a shell around it exits with its child's status.
+ */
+internal fun killedReason(
+    exit: Int,
+    memoryPool: Long,
+): String? =
+    if (exit == -SIGKILL || exit == SHELL_SIGNAL + SIGKILL) {
+        "Killed. If it ran out of memory, workspaces share ${memoryPool / MIB} MB."
+    } else {
+        null
+    }
 
 /** Why Android ended a Porthole process, in words a user can act on. */
 internal fun exitReasonText(reason: Int): String =

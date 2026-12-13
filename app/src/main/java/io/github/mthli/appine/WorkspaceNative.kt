@@ -18,7 +18,17 @@ internal object WorkspaceNative {
         System.loadLibrary("appine")
     }
 
-    @JvmStatic external fun start(transport: Client): Long
+    /** [memoryLimit] in bytes caps the worker's anonymous memory; 0 keeps the kernel default. */
+    @JvmStatic external fun start(
+        transport: Client,
+        memoryLimit: Long,
+    ): Long
+
+    /** Sets a running workspace's memory limit in bytes and returns its memory in use (0 if unknown). */
+    @JvmStatic external fun setMemoryLimit(
+        machine: Long,
+        memoryLimit: Long,
+    ): Long
 
     @JvmStatic private external fun serveFiles(
         store: String,

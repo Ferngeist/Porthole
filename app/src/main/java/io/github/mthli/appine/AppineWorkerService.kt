@@ -60,6 +60,7 @@ class AppineWorkerService : Service() {
                                         val machine =
                                             WorkspaceNative.start(
                                                 WorkspaceNative.Client(store),
+                                                0,
                                             )
                                         check(machine != 0L) { "Cannot start Alpine" }
                                         try {
@@ -87,7 +88,7 @@ class AppineWorkerService : Service() {
                                 val requestId = request.data.getLong(REQUEST_ID_KEY)
                                 started = true
                                 val engine = jobs ?: AppineWorkerJobs(::exitProcess).also { jobs = it }
-                                engine.init(store) { reply ->
+                                engine.init(store, request.data.getLong("memoryLimit")) { reply ->
                                     main.post { send(caller, WorkerJobProtocol.INIT, reply, requestId) }
                                 }
                             }
@@ -108,6 +109,11 @@ class AppineWorkerService : Service() {
         check(Process.myUid() != applicationInfo.uid) { "Workspace must run under an isolated UID" }
         generation = requireNotNull(intent.action)
         return messenger.binder
+    }
+
+    // Drops only caches the kernel can rebuild; guest memory is bounded by the INIT memory limit.
+    override fun onTrimMemory(level: Int) {
+        jobs?.trimMemory()
     }
 
     override fun onUnbind(intent: Intent): Boolean {

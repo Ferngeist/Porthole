@@ -83,6 +83,15 @@ internal class WorkspaceJobs private constructor(
         @Volatile var worker: WorkspaceWorker? = null
         var closing = false
         private val started = System.currentTimeMillis()
+
+        /** The worker's memory in use at its last step, for the other workspaces' share of the pool. */
+        @Volatile var memoryUsed = 0L
+
+        private fun memoryLimit(): Long =
+            synchronized(this@WorkspaceJobs) {
+                sharedMemoryLimit(pool.size(), generations.values.filter { it !== this }.map { it.memoryUsed })
+            }
+
         val forget = mutableSetOf<String>()
 
         fun tick() {
@@ -98,12 +107,13 @@ internal class WorkspaceJobs private constructor(
                 return
             }
             try {
-                worker.openJobsIfNeeded()
+                worker.openJobsIfNeeded(memoryLimit())
                 for (id in forget) worker.forgetJob(id)
                 forget.clear()
                 for (job in batch) {
                     val step = synchronized(this@WorkspaceJobs) { nextStep(job) } ?: continue
-                    val reply = worker.stepJob(job.id, step.offset, step.stop, step.argv, job.cwd)
+                    val reply = worker.stepJob(job.id, step.offset, step.stop, step.argv, job.cwd, memoryLimit())
+                    memoryUsed = reply.getLong("memoryUsed", memoryUsed)
                     synchronized(this@WorkspaceJobs) { ingest(job, reply) }
                 }
             } catch (_: Exception) {
@@ -171,7 +181,10 @@ internal class WorkspaceJobs private constructor(
             if (state != WorkerJobProtocol.LIVE && job.output.end == reply.getLong("end", -1)) {
                 val status =
                     when (state) {
-                        WorkerJobProtocol.EXITED -> Status(State.EXITED, reply.getInt("exit"), job.output.end)
+                        WorkerJobProtocol.EXITED ->
+                            reply.getInt("exit").let { exit ->
+                                Status(State.EXITED, exit, job.output.end, killedReason(exit, pool.size()))
+                            }
                         WorkerJobProtocol.STOPPED -> Status(State.STOPPED, finalOffset = job.output.end)
                         WorkerJobProtocol.LAUNCH_FAILED -> Status(State.FAILED, finalOffset = job.output.end)
                         else -> error("Unexpected worker job state")
@@ -284,6 +297,8 @@ internal class WorkspaceJobs private constructor(
     private var foreground: WorkspaceJobService? = null
     private var idleUntil = 0L
     private val wake = JobWakeLock(context)
+
+    private val pool = MemoryPool(context) { generations.values.sumOf { it.memoryUsed } }
     private var serviceStopped: String? = null
 
     init {
@@ -457,6 +472,15 @@ internal class WorkspaceJobs private constructor(
             instance ?: synchronized(this) {
                 instance ?: WorkspaceJobs(context.applicationContext as Application).also { instance = it }
             }
+
+        /**
+         * A worker may use what the others leave of [pool], and never less than an equal share: when
+         * the pool runs out, only a workspace above its equal share is over its limit and loses a program.
+         */
+        internal fun sharedMemoryLimit(
+            pool: Long,
+            othersUsed: List<Long>,
+        ): Long = maxOf(pool - othersUsed.sum(), pool / (othersUsed.size + 1))
 
         internal fun lostContact(deathConfirmed: Boolean): Status =
             Status(if (deathConfirmed) State.INTERRUPTED else State.UNREACHABLE)
