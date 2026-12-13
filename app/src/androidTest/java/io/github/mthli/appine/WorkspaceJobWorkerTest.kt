@@ -1,0 +1,258 @@
+package io.github.mthli.appine
+
+import android.os.Bundle
+import android.os.SystemClock
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+
+class WorkspaceJobWorkerTest {
+    @Test
+    fun acceptsTheLargestCallerArgv() =
+        withWorker { worker ->
+            // The wrapper's own words are not the caller's: 64 arguments and 16 KiB total must run.
+            val args =
+                arrayOf(
+                    "/bin/sh",
+                    "-c",
+                    "exit 0",
+                    "a".repeat(4096),
+                    "b".repeat(4096),
+                    "c".repeat(4096),
+                    "d".repeat(4024),
+                ) +
+                    Array(57) { "e" }
+            assertEquals(64, args.size)
+            assertEquals(16 * 1024, args.sumOf { it.toByteArray().size })
+            val frame =
+                Reader(worker, "max-argv", args)
+                    .until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
+            assertEquals(WorkerJobProtocol.EXITED, frame.getInt("state"))
+            assertEquals(0, frame.getInt("exit"))
+        }
+
+    @Test
+    fun stopsDetachedChildWithoutStoppingAnotherJob() =
+        withWorker { worker ->
+            val detached =
+                Reader(
+                    worker,
+                    "detached",
+                    arrayOf(
+                        "/bin/sh",
+                        "-c",
+                        """
+                        /bin/busybox setsid /bin/sh -c 'echo child:${'$'}${'$'}; exec sleep 1000' &
+                        wait
+                        """.trimIndent(),
+                    ),
+                )
+            val other = Reader(worker, "other", arrayOf("/bin/sh", "-c", "echo other-ready; exec sleep 1000"))
+            val detachedReady = detached.until { _, text -> text.contains(Regex("child:[0-9]+\n")) }
+            assertEquals(WorkerJobProtocol.LIVE, detachedReady.getInt("state"))
+            val pid = Regex("child:([0-9]+)").find(detached.output.toString())!!.groupValues[1]
+            other.until { _, text -> "other-ready" in text }
+
+            val stopped = detached.until(stop = true) { frame, _ -> frame.getInt("state") == WorkerJobProtocol.STOPPED }
+            assertEquals(detached.offset, stopped.getLong("end"))
+            assertEquals(WorkerJobProtocol.LIVE, other.step().getInt("state"))
+            val probe =
+                Reader(worker, "probe", arrayOf("/bin/sh", "-c", "! kill -0 \"${'$'}1\" 2>/dev/null", "probe", pid))
+            assertEquals(
+                0,
+                probe
+                    .until {
+                        frame,
+                        _,
+                        ->
+                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                    }.getInt("exit"),
+            )
+        }
+
+    @Test
+    fun normalExitWaitsForDetachedWorkAndPublishesItsFinalOutput() =
+        withWorker { worker ->
+            val job =
+                Reader(
+                    worker,
+                    "natural-exit",
+                    arrayOf(
+                        "/bin/sh",
+                        "-c",
+                        """
+                        /bin/busybox setsid /bin/sh -c 'echo detached-ready; while [ ! -e release ]; do sleep 0.05; done; echo detached-done' &
+                        exit 7
+                        """.trimIndent(),
+                    ),
+                )
+            val live = job.until { _, text -> "detached-ready" in text }
+            assertEquals(WorkerJobProtocol.LIVE, live.getInt("state"))
+            Reader(worker, "release", arrayOf("/bin/touch", "release"))
+                .until { frame, _ -> frame.getInt("state") == WorkerJobProtocol.EXITED }
+            val exited = job.until { frame, _ -> frame.getInt("state") == WorkerJobProtocol.EXITED }
+            assertEquals(7, exited.getInt("exit"))
+            assertEquals(job.offset, exited.getLong("end"))
+            assertTrue(job.output.toString().endsWith("detached-done\n"))
+        }
+
+    @Test
+    fun drainsWithoutReadersThenReconnectsAtOriginalOffsets() =
+        withWorker { worker ->
+            val id = "output"
+            val first =
+                worker.stepJob(
+                    id,
+                    0,
+                    false,
+                    arrayOf(
+                        "/bin/sh",
+                        "-c",
+                        """
+                        head -c 524288 /dev/zero | tr '\000' x
+                        printf 'marker:%s\n' "${'$'}1"
+                        touch ready
+                        """.trimIndent(),
+                        "probe",
+                        "a; echo not-executed",
+                    ),
+                    ".",
+                )
+            assertEquals(WorkerJobProtocol.LIVE, first.getInt("state"))
+            val probe =
+                Reader(worker, "proof-of-drain", arrayOf("/bin/sh", "-c", "while [ ! -e ready ]; do sleep 0.05; done"))
+            assertEquals(
+                0,
+                probe
+                    .until {
+                        frame,
+                        _,
+                        ->
+                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                    }.getInt("exit"),
+            )
+
+            val reader = Reader(worker, id, null)
+            val frame = reader.step()
+            assertTrue(frame.getLong("offset") > 0)
+            val end = 524288L + "marker:a; echo not-executed\n".length
+            val final =
+                reader.until { next, _ ->
+                    next.getInt("state") == WorkerJobProtocol.EXITED &&
+                        reader.offset == end
+                }
+            assertEquals(end, final.getLong("end"))
+            assertTrue(reader.output.toString().endsWith("marker:a; echo not-executed\n"))
+        }
+
+    @Test
+    fun startsOnlyInARealGuestDirectoryUnderWorkspace() =
+        withWorker { worker ->
+            val setup = Reader(worker, "init-cwd", arrayOf("/bin/sh", "-c", "mkdir inner; ln -s /tmp alias"))
+            assertEquals(
+                0,
+                setup
+                    .until {
+                        frame,
+                        _,
+                        ->
+                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                    }.getInt("exit"),
+            )
+            val command = arrayOf("/bin/sh", "-c", "pwd; id -u; grep '^NoNewPrivs:' /proc/self/status")
+            val valid = Reader(worker, "cwd", command, "inner")
+            assertEquals(
+                0,
+                valid
+                    .until {
+                        frame,
+                        _,
+                        ->
+                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                    }.getInt("exit"),
+            )
+            assertTrue(valid.output.toString().startsWith("/workspace/inner\n65534\nNoNewPrivs:\t1\n"))
+            val symlink = Reader(worker, "symlink-cwd", command, "alias")
+            assertEquals(WorkerJobProtocol.LAUNCH_FAILED, symlink.step().getInt("state"))
+        }
+
+    @Test
+    fun confirmedIsolatedWorkerDeathIsInterruption() =
+        withWorker { worker ->
+            val reader = Reader(worker, "interrupted", arrayOf("/bin/sh", "-c", "echo ready; exec sleep 1000"))
+            reader.until { _, text -> "ready" in text }
+            worker.close()
+            assertTrue(worker.deathConfirmed)
+            assertEquals(WorkspaceJobs.State.INTERRUPTED, WorkspaceJobs.lostContact(worker.deathConfirmed).state)
+        }
+
+    @Test
+    fun androidRecordsWhyTheIsolatedWorkerEnded() =
+        withWorker { worker ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val before = System.currentTimeMillis()
+            worker.close()
+            assertTrue(worker.deathConfirmed)
+            // Interrupted jobs take their reason from this record; it can lag the death.
+            val deadline = SystemClock.elapsedRealtime() + 2_000
+            var reason = exitReason(context, worker.uid, before)
+            while (reason == null && SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(100)
+                reason = exitReason(context, worker.uid, before)
+            }
+            assertTrue("no exit record for the isolated worker", reason != null)
+        }
+
+    private fun withWorker(block: (WorkspaceWorker) -> Unit) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "job-${UUID.randomUUID().toString().take(12)}"
+        val store = File(context.noBackupFilesDir, "workspaces/$name")
+        try {
+            check(LocalWorkspace(context).create(name))
+            WorkspaceWorker.bind(context, store).use {
+                it.openJobsIfNeeded()
+                block(it)
+            }
+        } finally {
+            WorkspaceWorker.assertIdle(store)
+            check(store.deleteRecursively())
+        }
+    }
+
+    private class Reader(
+        private val worker: WorkspaceWorker,
+        private val id: String,
+        private var argv: Array<String>?,
+        private val cwd: String = ".",
+    ) {
+        var offset = 0L
+            private set
+        val output = ByteArrayOutputStream()
+
+        fun step(stop: Boolean = false): Bundle {
+            val frame = worker.stepJob(id, offset, stop, argv, cwd)
+            argv = null
+            val bytes = requireNotNull(frame.getByteArray("output"))
+            offset = frame.getLong("offset") + bytes.size
+            output.write(bytes)
+            return frame
+        }
+
+        fun until(
+            stop: Boolean = false,
+            done: (Bundle, String) -> Boolean,
+        ): Bundle {
+            val deadline = SystemClock.elapsedRealtime() + 6_000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val frame = step(stop)
+                if (done(frame, output.toString())) return frame
+                SystemClock.sleep(20)
+            }
+            error("No expected update at offset $offset")
+        }
+    }
+}

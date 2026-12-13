@@ -4,6 +4,8 @@
     <issue id="AndroidGradlePluginVersion" severity="ignore" />
     <!-- Same rationale: dependency upgrades are deliberate, not gate fodder (e.g. fresh BOM publishes). -->
     <issue id="GradleDependency" severity="ignore" />
+    <!-- The runtime (libappine.so) exists only for arm64-v8a; there is no x86_64 build to ship. -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
     <!-- Localization checks -->
     <issue id="MissingTranslation" severity="error" />
     <issue id="ExtraTranslation" severity="warning" />

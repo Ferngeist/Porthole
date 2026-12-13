@@ -6,6 +6,7 @@ Porthole runs ARM64 Linux workloads on Android: persistent Alpine workspaces, an
 
 ## What's here
 
+- `app/`: the Android app (persistent Alpine workspaces).
 - [`native/`](native/README.md): the JNI bridge to the runtime (`libappine.so`) and the Gradle tasks that build it.
 - [`vendor/appine`](UPSTREAM.md): the runtime, a fork of [Appine](https://github.com/mthli/appine), as a git submodule.
 
@@ -27,6 +28,14 @@ cd porthole
 This writes `native/build/generated/portholeAppine/jniLibs/arm64-v8a/libappine.so`.
 
 If you cloned without `--recursive`, run `git submodule update --init` first.
+
+## Build the app
+
+```sh
+./gradlew :app:assembleDebug
+```
+
+The first build downloads the Alpine minirootfs with `vendor/appine/scripts/fetch-rootfs`, which checks it against the SHA-256 pinned in that script, and packages it with `libappine.so`. The APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## License
 

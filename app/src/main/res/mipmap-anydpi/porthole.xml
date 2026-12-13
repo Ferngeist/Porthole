@@ -1,0 +1,1 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/porthole_background"/><foreground android:drawable="@drawable/porthole_mono"/><monochrome android:drawable="@drawable/porthole_mono"/></adaptive-icon>
