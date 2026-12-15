@@ -2,6 +2,7 @@ package io.github.mthli.appine
 
 import android.os.Bundle
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.MILLISECONDS
 
@@ -34,11 +35,31 @@ internal object WorkspaceJobNative {
     ): Long
 }
 
+/** JNI names for the guest port bridge. Keep in sync with the runtime's exported symbols. */
+internal object ServiceJobNative {
+    init {
+        System.loadLibrary("appine")
+    }
+
+    @JvmStatic external fun listening(
+        machine: Long,
+        port: Int,
+    ): Boolean
+
+    @JvmStatic external fun bridge(
+        machine: Long,
+        port: Int,
+        fd: Int,
+    ): Int
+}
+
 /** Private Messenger protocol; only the host's own job runner sends it. */
 internal object WorkerJobProtocol {
     const val INIT = 5
     const val STEP = 6
     const val FORGET = 7
+    const val LISTENING = 8
+    const val BRIDGE = 9
     const val WORKER_TAIL = 128 * 1024
     const val CHUNK = 16 * 1024
     const val MAX_JOBS = 32
@@ -165,6 +186,23 @@ internal class AppineWorkerJobs(
             if (jobs[id]?.state != WorkerJobProtocol.LIVE) jobs.remove(id)
         }
 
+    fun listening(
+        port: Int,
+        reply: (Bundle) -> Unit,
+    ) = execute {
+        val listening = machine != 0L && ServiceJobNative.listening(machine, port)
+        reply(Bundle().apply { putBoolean("listening", listening) })
+    }
+
+    /** Takes [descriptor], the guest end of a host stream, and relays it to the guest's `127.0.0.1:port`. */
+    fun bridge(
+        port: Int,
+        descriptor: ParcelFileDescriptor,
+        reply: (Bundle) -> Unit,
+    ) = execute {
+        reply(Bundle().apply { putBoolean("bridged", bridgeToGuest(machine, port, descriptor)) })
+    }
+
     private fun drain() {
         for (job in jobs.values) {
             if (job.state != WorkerJobProtocol.LIVE) continue
@@ -195,4 +233,20 @@ internal class AppineWorkerJobs(
             fatal()
         }
     }
+}
+
+/** Hands [descriptor] to the guest relay for [port] on [machine]; closes it when the relay does not take it. */
+internal fun bridgeToGuest(
+    machine: Long,
+    port: Int,
+    descriptor: ParcelFileDescriptor,
+): Boolean {
+    val fd = descriptor.detachFd()
+    var transferred = false
+    try {
+        transferred = machine != 0L && ServiceJobNative.bridge(machine, port, fd) == 0
+    } finally {
+        if (!transferred) ParcelFileDescriptor.adoptFd(fd).close()
+    }
+    return transferred
 }

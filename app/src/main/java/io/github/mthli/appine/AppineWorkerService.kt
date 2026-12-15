@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
 import android.system.ErrnoException
@@ -99,11 +100,38 @@ class AppineWorkerService : Service() {
                             }
                         }
                         WorkerJobProtocol.FORGET -> request.data.getString("job")?.let { jobs?.forget(it) }
+                        WorkerJobProtocol.LISTENING ->
+                            jobs?.let { engine ->
+                                val requestId = request.data.getLong(REQUEST_ID_KEY)
+                                engine.listening(request.data.getInt("port")) { reply ->
+                                    main.post { send(caller, WorkerJobProtocol.LISTENING, reply, requestId) }
+                                }
+                            }
+                        WorkerJobProtocol.BRIDGE ->
+                            bridge(request, caller, WorkerJobProtocol.BRIDGE, jobs?.let { it::bridge })
                     }
                 }
                 true
             },
         )
+
+    /** Relays the request's descriptor through [attach], the running engine's bridge; closes it without one. */
+    private fun bridge(
+        request: Message,
+        caller: Messenger,
+        code: Int,
+        attach: ((Int, ParcelFileDescriptor, (Bundle) -> Unit) -> Unit)?,
+    ) {
+        @Suppress("DEPRECATION")
+        val descriptor = request.data.getParcelable<ParcelFileDescriptor>("fd") ?: return
+        val port = request.data.getInt("port")
+        if (attach == null || port !in 1..MAX_SERVICE_PORT) {
+            descriptor.close()
+            return
+        }
+        val requestId = request.data.getLong(REQUEST_ID_KEY)
+        attach(port, descriptor) { reply -> main.post { send(caller, code, reply, requestId) } }
+    }
 
     override fun onBind(intent: Intent): IBinder {
         check(Process.myUid() != applicationInfo.uid) { "Workspace must run under an isolated UID" }
@@ -201,6 +229,7 @@ class AppineWorkerService : Service() {
         const val COMMIT_NOTE = 3
         const val TERMINATE = 4
         const val PRIVATE_FIXTURE = "porthole-isolation-fixture"
+        private const val MAX_SERVICE_PORT = 65_535
         private const val MAX_OUTPUT = 4096
     }
 }

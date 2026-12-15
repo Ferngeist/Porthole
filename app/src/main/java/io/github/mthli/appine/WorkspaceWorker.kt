@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.OsConstants
 import io.github.mthli.appine.AppineWorkerService.Companion.COMMIT_NOTE
@@ -34,11 +35,39 @@ private const val WORKER_REPLY_TIMEOUT_SECONDS = 60L
 private const val WORKER_INIT_TIMEOUT_MS = 8000L
 private const val WORKER_REQUEST_TIMEOUT_MS = 1000L
 
+/** The worker a workspace's jobs step through: the workspace's own, or its running service's. */
+internal interface JobWorker : Closeable {
+    val deathConfirmed: Boolean
+    val uid: Int
+
+    fun openJobsIfNeeded(memoryLimit: Long)
+
+    fun stepJob(
+        id: String,
+        offset: Long,
+        stop: Boolean,
+        argv: Array<String>?,
+        cwd: String,
+        memoryLimit: Long = 0,
+    ): Bundle
+
+    fun forgetJob(id: String)
+
+    /** Whether the machine has a guest listener on loopback [port]. */
+    fun listening(port: Int): Boolean
+
+    /** Relays [descriptor] to the guest's loopback [port]; false when the machine refuses it. */
+    fun bridge(
+        port: Int,
+        descriptor: ParcelFileDescriptor,
+    ): Boolean
+}
+
 /** Host-owned generation. Store reuse requires confirmed worker and broker exit. */
 internal class WorkspaceWorker private constructor(
     private val context: Context,
     private val store: File,
-) : Closeable {
+) : JobWorker {
     // Legacy stores already use unique, immutable directories. Do not change their on-disk layout.
     private val workspaceId = UUID.nameUUIDFromBytes(store.path.toByteArray(Charsets.UTF_8))
     internal val generation = "${workspaceId}_${UUID.randomUUID()}".replace('-', '_')
@@ -74,7 +103,7 @@ internal class WorkspaceWorker private constructor(
 
     @Volatile private var action = 0
 
-    @Volatile internal var uid = -1
+    @Volatile override var uid = -1
         private set
 
     private val replies =
@@ -172,11 +201,11 @@ internal class WorkspaceWorker private constructor(
         run(COMMIT_NOTE)
     }
 
-    val deathConfirmed: Boolean
+    override val deathConfirmed: Boolean
         get() = dead.count == 0L || worker?.isBinderAlive == false
 
     @Synchronized
-    fun openJobsIfNeeded(memoryLimit: Long) {
+    override fun openJobsIfNeeded(memoryLimit: Long) {
         check(!closing && action == 0)
         if (jobsReady) return
         val remote = checkNotNull(worker)
@@ -193,13 +222,13 @@ internal class WorkspaceWorker private constructor(
     }
 
     @Synchronized
-    fun stepJob(
+    override fun stepJob(
         id: String,
         offset: Long,
         stop: Boolean,
         argv: Array<String>?,
         cwd: String,
-        memoryLimit: Long = 0,
+        memoryLimit: Long,
     ): Bundle {
         check(jobsReady && !closing)
         return jobRequest(
@@ -219,8 +248,34 @@ internal class WorkspaceWorker private constructor(
     }
 
     @Synchronized
-    fun forgetJob(id: String) {
+    override fun forgetJob(id: String) {
         send(checkNotNull(worker), WorkerJobProtocol.FORGET, extras = Bundle().apply { putString("job", id) })
+    }
+
+    @Synchronized
+    override fun listening(port: Int): Boolean {
+        check(jobsReady && !closing)
+        return jobRequest(
+            WorkerJobProtocol.LISTENING,
+            Bundle().apply { putInt("port", port) },
+            WORKER_REQUEST_TIMEOUT_MS,
+        ).getBoolean("listening")
+    }
+
+    @Synchronized
+    override fun bridge(
+        port: Int,
+        descriptor: ParcelFileDescriptor,
+    ): Boolean {
+        check(jobsReady && !closing)
+        return jobRequest(
+            WorkerJobProtocol.BRIDGE,
+            Bundle().apply {
+                putInt("port", port)
+                putParcelable("fd", descriptor)
+            },
+            WORKER_REQUEST_TIMEOUT_MS,
+        ).getBoolean("bridged")
     }
 
     private fun jobRequest(
@@ -327,6 +382,18 @@ internal class WorkspaceWorker private constructor(
                 return block(broker)
             } finally {
                 lock.unlock()
+            }
+        }
+
+        /** Runs [block] while no workspace worker holds [store]; a service worker binds inside it. */
+        fun <T> whileIdle(
+            store: File,
+            block: () -> T,
+        ): T {
+            val canonical = store.canonicalFile
+            return gate(canonical).withLock {
+                check(active[canonical] == null) { "The workspace has running jobs. Stop them and retry." }
+                block()
             }
         }
 

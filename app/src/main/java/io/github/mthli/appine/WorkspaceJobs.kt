@@ -5,12 +5,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.MILLISECONDS
@@ -94,9 +96,12 @@ internal class WorkspaceJobs private constructor(
 
         val forget = mutableSetOf<String>()
 
+        /** Open streams hold the machine up after its last command ends, until they drain or close. */
+        val streams = WorkspacePortStreams()
+
         fun tick() {
-            val batch = synchronized(this@WorkspaceJobs) { nextBatch() }
-            if (batch.isEmpty()) {
+            val (batch, ending) = synchronized(this@WorkspaceJobs) { nextBatch().let { it to closing } }
+            if (ending) {
                 close()
                 return
             }
@@ -134,7 +139,7 @@ internal class WorkspaceJobs private constructor(
                 live().filter { it.stop && !it.dispatched }.forEach {
                     finish(it, Status(State.STOPPED, finalOffset = 0L))
                 }
-                closing = live().isEmpty()
+                closing = live().isEmpty() && streams.isEmpty
             }
             if (!closing) wake.keep()
             return if (closing) emptyList() else live()
@@ -201,6 +206,7 @@ internal class WorkspaceJobs private constructor(
             val ended =
                 synchronized(this@WorkspaceJobs) {
                     closing = true
+                    streams.closeAll()
                     live().onEach { finish(it, lostContact(true).copy(reason = serviceStopped)) }.map { it.id }
                 }
             if (died != null && ended.isNotEmpty()) explain(ended, died.uid, 0)
@@ -373,6 +379,33 @@ internal class WorkspaceJobs private constructor(
 
     @Synchronized
     fun isActive(): Boolean = foreground != null
+
+    /** Streams to the guest ports of the workspaces' running machines. */
+    inner class Ports {
+        /**
+         * A stream to the guest's loopback [port] in the workspace's running machine, which any
+         * command may have started. It ends with the listener, the commands or the machine, and
+         * the machine stays up while it is open. Blocks on the worker, so never call it on the main thread.
+         */
+        fun open(
+            workspaceId: String,
+            port: Int,
+        ): ParcelFileDescriptor {
+            // Reserved under the lock that decides closing, so the machine cannot close under the stream.
+            val (worker, streams, ends) =
+                synchronized(this@WorkspaceJobs) {
+                    val generation = generations[workspaceId]?.takeIf { !it.closing }
+                    val worker = generation?.worker?.takeIf { !it.deathConfirmed }
+                    if (generation == null || worker == null || port !in 1..WorkspacePortUri.MAX_PORT) {
+                        throw FileNotFoundException("The workspace has no running machine or the port is invalid")
+                    }
+                    Triple(worker, generation.streams, generation.streams.reserve())
+                }
+            return streams.connect(ends, worker, port)
+        }
+    }
+
+    val ports = Ports()
 
     @Synchronized
     fun list(): List<Row> =
