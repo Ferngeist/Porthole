@@ -54,11 +54,13 @@ class WorkspaceJobService : Service() {
             startForeground(NOTIFICATION, notification)
         }
         jobs.foregroundStarted(this)
+        jobs.restarts.resume()
         if (!started) {
             started = true
             main.post(idleCheck)
         }
-        return START_NOT_STICKY
+        // Android restarts the service with a null intent, which brings keep-running commands back.
+        return if (KeepRunningStore(this).all().isEmpty()) START_NOT_STICKY else START_STICKY
     }
 
     override fun onDestroy() {
@@ -71,6 +73,16 @@ class WorkspaceJobService : Service() {
     internal companion object {
         private const val CHANNEL = "workspace-jobs"
         private const val NOTIFICATION = 7021
+
+        /** Brings the service up for saved keep-running commands: at boot and when Porthole opens. */
+        fun resumeKeepRunning(context: Context) {
+            if (KeepRunningStore(context).all().isEmpty()) return
+            try {
+                context.startForegroundService(Intent(context, WorkspaceJobService::class.java))
+            } catch (_: IllegalStateException) {
+                // Android refused a background start: the user's next visit to Porthole retries.
+            }
+        }
 
         fun notificationsEnabled(context: Context): Boolean {
             val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))

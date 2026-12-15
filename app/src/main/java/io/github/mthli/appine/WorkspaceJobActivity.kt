@@ -505,7 +505,7 @@ private fun JobCard(
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 )
             }
-            if (!state.terminal && state != WorkspaceJobs.State.STOPPING) {
+            if ((!state.terminal && state != WorkspaceJobs.State.STOPPING) || row.keepRunning) {
                 FilledTonalButton(
                     onClick = onStop,
                     modifier =
@@ -516,7 +516,7 @@ private fun JobCard(
                                     "Stop ${row.workspaceName} job ${row.jobId.take(DISPLAY_JOB_ID_LENGTH)}"
                             },
                 ) {
-                    Text("Stop job")
+                    Text(if (state.terminal) "Stop restarting" else "Stop job")
                 }
             }
             if (row.canRunAgain) {
@@ -529,6 +529,9 @@ private fun JobCard(
 }
 
 private fun jobStateLabel(row: WorkspaceJobs.Row): String =
+    jobStateText(row) + if (row.keepRunning && row.status.state.terminal) " · restarting soon" else ""
+
+private fun jobStateText(row: WorkspaceJobs.Row): String =
     when (row.status.state) {
         WorkspaceJobs.State.STARTING -> "Starting"
         WorkspaceJobs.State.RUNNING -> "Running"

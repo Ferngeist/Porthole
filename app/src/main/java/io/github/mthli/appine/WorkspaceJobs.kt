@@ -21,7 +21,14 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 internal class WorkspaceJobs private constructor(
     private val context: Application,
 ) {
-    enum class StartCode { ACCEPTED, ACTIVATION_REQUIRED, INVALID_ARGUMENT, BUSY, FAILED }
+    enum class StartCode {
+        ACCEPTED,
+        ACTIVATION_REQUIRED,
+        BATTERY_EXEMPTION_REQUIRED,
+        INVALID_ARGUMENT,
+        BUSY,
+        FAILED,
+    }
 
     enum class State(
         val terminal: Boolean = false,
@@ -60,6 +67,7 @@ internal class WorkspaceJobs private constructor(
         val status: Status,
         val output: String,
         val canRunAgain: Boolean,
+        val keepRunning: Boolean,
     )
 
     private class Job(
@@ -69,7 +77,10 @@ internal class WorkspaceJobs private constructor(
         val command: List<String>,
         val cwd: String,
         val admittedAt: Long,
+        /** The keep-running command this run belongs to; cleared once a later run takes over or it is stopped. */
+        var keepId: String? = null,
     ) : JobProgress() {
+        val startedAt = SystemClock.elapsedRealtime()
         var argv: Array<String>? = null
         val output = WorkspaceJobTail(HOST_TAIL)
         var dispatched = false
@@ -296,10 +307,26 @@ internal class WorkspaceJobs private constructor(
     }
 
     private val admission = Admission()
+    private val keepRunning = KeepRunningStore(context)
+
+    /** Test hook: the isolated workers by workspace. */
+    internal val liveWorkers: Map<String, JobWorker>
+        @Synchronized get() = generations.mapNotNull { (id, generation) -> generation.worker?.let { id to it } }.toMap()
     private val history = context.getSharedPreferences("workspace-job-history-v3", Context.MODE_PRIVATE)
     private val jobs = linkedMapOf<String, Job>()
     private val generations = mutableMapOf<String, Generation>()
     private val executor = ScheduledThreadPoolExecutor(MAX_WORKSPACES)
+    internal val restarts =
+        KeepRunningRestarts(
+            keepRunning,
+            executor,
+            directory = { runCatching { LocalWorkspace(context).existing(it) }.getOrNull() },
+            admit = { command, dir -> start(command.workspaceId, dir, command.argv, command.cwd, command).code },
+            untrack = { id ->
+                synchronized(this) { jobs.values.filter { it.keepId == id }.forEach { it.keepId = null } }
+            },
+            tracked = { synchronized(this) { jobs.values.mapNotNull { it.keepId }.toSet() } },
+        )
     private var foreground: WorkspaceJobService? = null
     private var idleUntil = 0L
     private val wake = JobWakeLock(context)
@@ -353,20 +380,45 @@ internal class WorkspaceJobs private constructor(
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    @Synchronized
     fun start(
         workspaceId: String,
         store: File,
         argv: List<String>,
         cwd: String,
+        keepRunning: Boolean = false,
+    ): Start {
+        if (keepRunning && !ignoresBatteryOptimizations(context)) {
+            return Start(StartCode.BATTERY_EXEMPTION_REQUIRED)
+        }
+        val keep = if (keepRunning) KeepRunningCommand(UUID.randomUUID().toString(), workspaceId, argv, cwd) else null
+        return start(workspaceId, store, argv, cwd, keep)
+    }
+
+    /**
+     * Admits one run. A [keep] that is not yet saved is saved first, so what is admitted comes back
+     * after a restart; a restart of a saved one passes it already saved.
+     */
+    @Synchronized
+    private fun start(
+        workspaceId: String,
+        store: File,
+        argv: List<String>,
+        cwd: String,
+        keep: KeepRunningCommand?,
     ): Start {
         val args = argv.toTypedArray()
         val existing = generations[workspaceId]
         admission.refuseStart(workspaceId, args, cwd, existing)?.let { return Start(it) }
+        val fresh = keep != null && keepRunning.get(keep.id) == null
+        if (fresh && !keepRunning.save(keep!!)) return Start(StartCode.FAILED)
         val id = UUID.randomUUID().toString()
-        val job = Job(id, workspaceId, store.name, argv, cwd, System.currentTimeMillis())
+        val job = Job(id, workspaceId, store.name, argv, cwd, System.currentTimeMillis(), keep?.id)
         job.argv = args
-        if (!admission.recordAdmission(job)) return Start(StartCode.FAILED)
+        if (!admission.recordAdmission(job)) {
+            if (fresh) keepRunning.remove(keep!!.id)
+            return Start(StartCode.FAILED)
+        }
+        if (keep != null) jobs.values.filter { it.keepId == keep.id }.forEach { it.keepId = null }
         jobs[id] = job
         wake.keep()
         if (existing == null) {
@@ -410,8 +462,16 @@ internal class WorkspaceJobs private constructor(
     @Synchronized
     fun list(): List<Row> =
         jobs.values
-            .map { Row(it.id, it.name, it.status, tail(it), it.status.state.terminal && it.command.isNotEmpty()) }
-            .asReversed()
+            .map {
+                Row(
+                    it.id,
+                    it.name,
+                    it.status,
+                    tail(it),
+                    it.status.state.terminal && it.command.isNotEmpty(),
+                    it.keepId != null,
+                )
+            }.asReversed()
 
     /** Starts a finished or interrupted job's command again in the same workspace and directory. */
     fun runAgain(jobId: String): Start {
@@ -434,7 +494,11 @@ internal class WorkspaceJobs private constructor(
 
     @Synchronized
     fun stopFromHost(jobId: String) {
-        jobs[jobId]?.let(Job::requestStop)
+        val job = jobs[jobId] ?: return
+        // Stopping is the only thing that ends keep running; clear it before the run can end and restart.
+        job.keepId?.let(keepRunning::remove)
+        job.keepId = null
+        job.requestStop()
     }
 
     @Synchronized
@@ -446,7 +510,9 @@ internal class WorkspaceJobs private constructor(
 
     @Synchronized
     fun stopWhenIdle(service: WorkspaceJobService) {
-        if (foreground == service && generations.isEmpty() && SystemClock.elapsedRealtime() >= idleUntil) {
+        val idle = generations.isEmpty() && SystemClock.elapsedRealtime() >= idleUntil
+        // Waiting out a restart's backoff keeps the service up, so the command comes back.
+        if (foreground == service && idle && keepRunning.all().isEmpty()) {
             foreground = null
             if (!service.stopSelfResult(service.latestStartId)) foreground = service
         }
@@ -474,6 +540,9 @@ internal class WorkspaceJobs private constructor(
         job.argv = null
         job.status = status
         history.edit { putString(job.id, entry(job)) }
+        job.keepId?.takeUnless { job.stop }?.let {
+            restarts.schedule(it, SystemClock.elapsedRealtime() - job.startedAt)
+        }
     }
 
     private fun annotate(

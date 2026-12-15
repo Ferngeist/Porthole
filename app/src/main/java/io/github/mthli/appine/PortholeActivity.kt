@@ -12,6 +12,7 @@ class PortholeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        WorkspaceJobService.resumeKeepRunning(this)
         setContent {
             PortholeTheme {
                 val viewModel: PortholeViewModel = viewModel()

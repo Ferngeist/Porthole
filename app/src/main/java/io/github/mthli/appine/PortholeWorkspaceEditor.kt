@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -62,6 +63,7 @@ internal fun WorkspaceEditor(
     onCheck: () -> Unit,
     onDraftChange: (String) -> Unit,
     onCommandChange: (String) -> Unit,
+    onKeepRunningChange: (Boolean) -> Unit,
     onRun: () -> Unit,
 ) {
     var showDiscardDialog by rememberSaveable(workspace.name) { mutableStateOf(false) }
@@ -116,6 +118,7 @@ internal fun WorkspaceEditor(
             RunCard(
                 workspace = workspace,
                 onCommandChange = onCommandChange,
+                onKeepRunningChange = onKeepRunningChange,
                 onRun = onRun,
             )
             NoteEditor(
@@ -253,6 +256,7 @@ private fun StatusRow(
 private fun RunCard(
     workspace: WorkspaceUi,
     onCommandChange: (String) -> Unit,
+    onKeepRunningChange: (Boolean) -> Unit,
     onRun: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -266,6 +270,14 @@ private fun RunCard(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { onRun() }),
         )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Switch(
+                checked = workspace.keepRunning,
+                onCheckedChange = onKeepRunningChange,
+                modifier = Modifier.testTag("keep-running"),
+            )
+            Text("Keep running: start it again when it ends, and after a reboot")
+        }
         Button(
             onClick = onRun,
             enabled = workspace.command.isNotBlank(),

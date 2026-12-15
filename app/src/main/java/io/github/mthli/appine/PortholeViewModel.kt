@@ -31,6 +31,7 @@ internal data class WorkspaceUi(
     val saveError: String? = null,
     val alpine: AlpineUi = AlpineUi.Idle,
     val command: String = "",
+    val keepRunning: Boolean = false,
     val runMessage: String? = null,
 ) {
     fun startSaving() = copy(saving = true, saveError = null)
@@ -213,10 +214,16 @@ internal class PortholeViewModel(
         _state.update { it.updateWorkspace(current.name) { workspace -> workspace.copy(command = command) } }
     }
 
+    fun onKeepRunningChange(keepRunning: Boolean) {
+        val current = _state.value.workspace ?: return
+        _state.update { it.updateWorkspace(current.name) { workspace -> workspace.copy(keepRunning = keepRunning) } }
+    }
+
     /** Starts the command as `sh -c` in the workspace home; output and stop live on the Jobs tab. */
     fun runCommand() {
         val current = _state.value.workspace ?: return
         val command = current.command
+        val keepRunning = current.keepRunning
         if (command.isBlank()) return
         val name = current.name
         viewModelScope.launch {
@@ -225,8 +232,13 @@ internal class PortholeViewModel(
                     runCatching {
                         WorkspaceJobs
                             .get(getApplication())
-                            .start(name, workspace.existing(name), listOf("/bin/sh", "-c", command), "")
-                            .code
+                            .start(
+                                name,
+                                workspace.existing(name),
+                                listOf("/bin/sh", "-c", command),
+                                "",
+                                keepRunning,
+                            ).code
                     }
                 }
             val message = result.fold(::startMessage, ::message)
@@ -274,6 +286,8 @@ internal fun startMessage(code: WorkspaceJobs.StartCode): String =
     when (code) {
         WorkspaceJobs.StartCode.ACCEPTED -> "Started. Follow its output on the Jobs tab."
         WorkspaceJobs.StartCode.ACTIVATION_REQUIRED -> "Activate jobs on the Jobs tab, then run again."
+        WorkspaceJobs.StartCode.BATTERY_EXEMPTION_REQUIRED ->
+            "Keep running needs Porthole to run in the background. Allow it on the Jobs tab, then run again."
         WorkspaceJobs.StartCode.INVALID_ARGUMENT -> "The command is too long or contains a NUL character."
         WorkspaceJobs.StartCode.BUSY -> "Too many jobs are running. Stop one and retry."
         WorkspaceJobs.StartCode.FAILED -> "Porthole couldn't record the job. Retry."

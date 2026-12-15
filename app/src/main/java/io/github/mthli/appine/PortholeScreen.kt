@@ -117,6 +117,7 @@ internal fun PortholeApp(
                     onCheck = viewModel::checkAlpine,
                     onDraftChange = viewModel::onDraftChange,
                     onCommandChange = viewModel::onCommandChange,
+                    onKeepRunningChange = viewModel::onKeepRunningChange,
                     onRun = viewModel::runCommand,
                 )
             } else {
