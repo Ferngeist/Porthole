@@ -18,11 +18,18 @@ internal object WorkspaceNative {
         System.loadLibrary("appine")
     }
 
-    /** [memoryLimit] in bytes caps the worker's anonymous memory; 0 keeps the kernel default. */
+    /**
+     * [memoryLimit] in bytes caps the worker's anonymous memory; 0 keeps the kernel default. With a
+     * [network] the guest may reach the internet through the host; without one its sockets stay private.
+     */
     @JvmStatic external fun start(
         transport: Client,
         memoryLimit: Long,
+        network: Network?,
     ): Long
+
+    /** Ends the sockets the guest moved onto host descriptors; the host refuses new ones itself. */
+    @JvmStatic external fun networkOff(machine: Long)
 
     /** Sets a running workspace's memory limit in bytes and returns its memory in use (0 if unknown). */
     @JvmStatic external fun setMemoryLimit(
@@ -90,6 +97,51 @@ internal object WorkspaceNative {
                     readFrame(response),
                     response.readTypedObject(ParcelFileDescriptor.CREATOR)?.use { it.detachFd() } ?: -1,
                 )
+            } finally {
+                response.recycle()
+                request.recycle()
+            }
+        }
+    }
+
+    /**
+     * The worker's end of the network broker, called from the runtime on its own threads.
+     * [dial] returns a connected descriptor (a datagram socket is unconnected), or a negated errno;
+     * [dns] returns the answer to a raw DNS query, or null. The descriptor now belongs to the caller.
+     */
+    class Network(
+        private val endpoint: IBinder,
+    ) {
+        fun dial(
+            type: Int,
+            address: ByteArray,
+            port: Int,
+        ): Int =
+            transact(NetworkBroker.DIAL, {
+                writeInt(type)
+                writeByteArray(address)
+                writeInt(port)
+            }) {
+                val errno = readInt()
+                readTypedObject(ParcelFileDescriptor.CREATOR)?.use { it.detachFd() } ?: -errno.coerceAtLeast(1)
+            }
+
+        fun dns(query: ByteArray): ByteArray? =
+            transact(NetworkBroker.DNS, { writeByteArray(query) }) { createByteArray() }
+
+        private fun <T> transact(
+            code: Int,
+            write: Parcel.() -> Unit,
+            read: Parcel.() -> T,
+        ): T {
+            val request = Parcel.obtain()
+            val response = Parcel.obtain()
+            try {
+                request.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+                request.write()
+                check(endpoint.transact(code, request, response, 0))
+                response.readException()
+                return response.read()
             } finally {
                 response.recycle()
                 request.recycle()

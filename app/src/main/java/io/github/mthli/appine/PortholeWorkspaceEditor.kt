@@ -64,6 +64,7 @@ internal fun WorkspaceEditor(
     onDraftChange: (String) -> Unit,
     onCommandChange: (String) -> Unit,
     onKeepRunningChange: (Boolean) -> Unit,
+    onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
 ) {
     var showDiscardDialog by rememberSaveable(workspace.name) { mutableStateOf(false) }
@@ -119,6 +120,7 @@ internal fun WorkspaceEditor(
                 workspace = workspace,
                 onCommandChange = onCommandChange,
                 onKeepRunningChange = onKeepRunningChange,
+                onNetworkChange = onNetworkChange,
                 onRun = onRun,
             )
             NoteEditor(
@@ -257,6 +259,7 @@ private fun RunCard(
     workspace: WorkspaceUi,
     onCommandChange: (String) -> Unit,
     onKeepRunningChange: (Boolean) -> Unit,
+    onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -277,6 +280,14 @@ private fun RunCard(
                 modifier = Modifier.testTag("keep-running"),
             )
             Text("Keep running: start it again when it ends, and after a reboot")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Switch(
+                checked = workspace.network,
+                onCheckedChange = onNetworkChange,
+                modifier = Modifier.testTag("network"),
+            )
+            Text("Network: let commands reach the internet. Turning it off ends open connections")
         }
         Button(
             onClick = onRun,

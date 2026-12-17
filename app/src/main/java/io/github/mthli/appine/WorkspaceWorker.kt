@@ -53,6 +53,9 @@ internal interface JobWorker : Closeable {
 
     fun forgetJob(id: String)
 
+    /** Ends the guest's open host sockets; the host refuses new ones once the workspace's switch is off. */
+    fun networkOff()
+
     /** Whether the machine has a guest listener on loopback [port]. */
     fun listening(port: Int): Boolean
 
@@ -89,12 +92,15 @@ internal class WorkspaceWorker private constructor(
             dead.countDown()
             failPending()
             broker?.revoke()
+            network?.revoke()
         }
     private var binding = false
 
     @Volatile private var worker: IBinder? = null
 
     @Volatile private var broker: WorkspaceNative.Broker? = null
+
+    @Volatile private var network: NetworkBroker? = null
 
     @Volatile private var jobsReady = false
 
@@ -210,10 +216,13 @@ internal class WorkspaceWorker private constructor(
         if (jobsReady) return
         val remote = checkNotNull(worker)
         val storage = broker ?: WorkspaceNative.Broker(store.path, remote, uid).also { broker = it }
+        val internet = NetworkBroker(context, remote, uid) { WorkspaceNetworkSwitch(context).enabled(store.name) }
+        network = internet
         jobRequest(
             WorkerJobProtocol.INIT,
             Bundle().apply {
                 putBinder("store", storage.endpoint)
+                putBinder("network", internet.endpoint)
                 putLong("memoryLimit", memoryLimit)
             },
             WORKER_INIT_TIMEOUT_MS,
@@ -250,6 +259,11 @@ internal class WorkspaceWorker private constructor(
     @Synchronized
     override fun forgetJob(id: String) {
         send(checkNotNull(worker), WorkerJobProtocol.FORGET, extras = Bundle().apply { putString("job", id) })
+    }
+
+    override fun networkOff() {
+        val remote = worker ?: return
+        if (jobsReady && !closing) send(remote, WorkerJobProtocol.NETWORK_OFF)
     }
 
     @Synchronized
@@ -322,6 +336,7 @@ internal class WorkspaceWorker private constructor(
         closing = true
         // The in-flight file call holds the store lock; wake it before waiting for that lock.
         broker?.revoke()
+        network?.revoke()
         gate(store).withLock { shutdown() }
     }
 
@@ -331,6 +346,7 @@ internal class WorkspaceWorker private constructor(
         closing = true
         val storage = broker
         storage?.revoke()
+        network?.revoke()
         val remote = worker
         try {
             if (remote != null && dead.count != 0L && remote.isBinderAlive) {

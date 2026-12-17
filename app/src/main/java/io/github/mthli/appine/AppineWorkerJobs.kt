@@ -60,6 +60,7 @@ internal object WorkerJobProtocol {
     const val FORGET = 7
     const val LISTENING = 8
     const val BRIDGE = 9
+    const val NETWORK_OFF = 10
     const val WORKER_TAIL = 128 * 1024
     const val CHUNK = 16 * 1024
     const val MAX_JOBS = 32
@@ -132,17 +133,29 @@ internal class AppineWorkerJobs(
 
     fun init(
         endpoint: IBinder,
+        network: IBinder?,
         memoryLimit: Long,
         reply: (Bundle) -> Unit,
     ) = execute {
         if (machine == 0L) {
             NativeLibrary.ensureLoaded()
-            machine = WorkspaceNative.start(WorkspaceNative.Client(endpoint), memoryLimit)
+            machine =
+                WorkspaceNative.start(
+                    WorkspaceNative.Client(endpoint),
+                    memoryLimit,
+                    network?.let(WorkspaceNative::Network),
+                )
             check(machine != 0L)
             executor.scheduleWithFixedDelay({ guarded { drain() } }, 0, JOB_POLL_INTERVAL_MS, MILLISECONDS)
         }
         reply(Bundle())
     }
+
+    /** The workspace's network was switched off: the guest's open host sockets end. */
+    fun networkOff() =
+        execute {
+            if (machine != 0L) WorkspaceNative.networkOff(machine)
+        }
 
     fun trimMemory() =
         execute {

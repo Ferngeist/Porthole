@@ -309,7 +309,7 @@ internal class WorkspaceJobs private constructor(
     private val admission = Admission()
     private val keepRunning = KeepRunningStore(context)
 
-    /** Test hook: the isolated workers by workspace. */
+    /** The isolated workers by workspace. */
     internal val liveWorkers: Map<String, JobWorker>
         @Synchronized get() = generations.mapNotNull { (id, generation) -> generation.worker?.let { id to it } }.toMap()
     private val history = context.getSharedPreferences("workspace-job-history-v3", Context.MODE_PRIVATE)

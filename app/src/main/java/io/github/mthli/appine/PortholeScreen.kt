@@ -118,6 +118,7 @@ internal fun PortholeApp(
                     onDraftChange = viewModel::onDraftChange,
                     onCommandChange = viewModel::onCommandChange,
                     onKeepRunningChange = viewModel::onKeepRunningChange,
+                    onNetworkChange = viewModel::onNetworkChange,
                     onRun = viewModel::runCommand,
                 )
             } else {

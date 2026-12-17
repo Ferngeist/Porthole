@@ -32,6 +32,8 @@ internal data class WorkspaceUi(
     val alpine: AlpineUi = AlpineUi.Idle,
     val command: String = "",
     val keepRunning: Boolean = false,
+    /** Whether the workspace may reach the internet; services have no such switch. */
+    val network: Boolean = false,
     val runMessage: String? = null,
 ) {
     fun startSaving() = copy(saving = true, saveError = null)
@@ -72,6 +74,7 @@ internal class PortholeViewModel(
     private val saved: SavedStateHandle,
 ) : AndroidViewModel(application) {
     private val workspace = LocalWorkspace(application)
+    private val networkSwitch = WorkspaceNetworkSwitch(application)
     private val _state = MutableStateFlow(PortholeUiState(workspace = restoredWorkspace()))
     val state: StateFlow<PortholeUiState> = _state.asStateFlow()
 
@@ -136,7 +139,13 @@ internal class PortholeViewModel(
                             openingName = null,
                             openError = null,
                             workspace =
-                                WorkspaceUi(name, savedNote = note, draftNote = note, command = savedCommand(name)),
+                                WorkspaceUi(
+                                    name,
+                                    savedNote = note,
+                                    draftNote = note,
+                                    command = savedCommand(name),
+                                    network = networkSwitch.enabled(name),
+                                ),
                         )
                     }
                 }.onFailure { error ->
@@ -219,6 +228,29 @@ internal class PortholeViewModel(
         _state.update { it.updateWorkspace(current.name) { workspace -> workspace.copy(keepRunning = keepRunning) } }
     }
 
+    /** Turning network off also ends the workspace's open host sockets; the saved switch refuses new ones. */
+    fun onNetworkChange(on: Boolean) {
+        val current = _state.value.workspace ?: return
+        val name = current.name
+        viewModelScope.launch {
+            val saved = withContext(workspaceDispatcher) { networkSwitch.set(name, on) }
+            if (saved && !on) {
+                withContext(
+                    workspaceDispatcher,
+                ) { WorkspaceJobs.get(getApplication()).liveWorkers[name]?.networkOff() }
+            }
+            _state.update {
+                it.updateWorkspace(name) { workspace ->
+                    if (saved) {
+                        workspace.copy(network = on, runMessage = null)
+                    } else {
+                        workspace.copy(runMessage = "Porthole couldn't save the network setting. Retry.")
+                    }
+                }
+            }
+        }
+    }
+
     /** Starts the command as `sh -c` in the workspace home; output and stop live on the Jobs tab. */
     fun runCommand() {
         val current = _state.value.workspace ?: return
@@ -260,7 +292,13 @@ internal class PortholeViewModel(
         if (!LocalWorkspace.isValidName(name)) return null
         val savedNote = saved.get<String>(KEY_SAVED_NOTE) ?: ""
         val draftNote = saved.get<String>(KEY_DRAFT_NOTE) ?: savedNote
-        return WorkspaceUi(name, savedNote, draftNote, command = savedCommand(name))
+        return WorkspaceUi(
+            name,
+            savedNote,
+            draftNote,
+            command = savedCommand(name),
+            network = networkSwitch.enabled(name),
+        )
     }
 
     private fun savedCommand(name: String) = saved.get<String>(KEY_COMMAND + name).orEmpty()

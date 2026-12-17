@@ -62,6 +62,7 @@ class AppineWorkerService : Service() {
                                             WorkspaceNative.start(
                                                 WorkspaceNative.Client(store),
                                                 0,
+                                                null,
                                             )
                                         check(machine != 0L) { "Cannot start Alpine" }
                                         try {
@@ -89,7 +90,11 @@ class AppineWorkerService : Service() {
                                 val requestId = request.data.getLong(REQUEST_ID_KEY)
                                 started = true
                                 val engine = jobs ?: AppineWorkerJobs(::exitProcess).also { jobs = it }
-                                engine.init(store, request.data.getLong("memoryLimit")) { reply ->
+                                engine.init(
+                                    store,
+                                    request.data.getBinder("network"),
+                                    request.data.getLong("memoryLimit"),
+                                ) { reply ->
                                     main.post { send(caller, WorkerJobProtocol.INIT, reply, requestId) }
                                 }
                             }
@@ -99,6 +104,7 @@ class AppineWorkerService : Service() {
                                 main.post { send(caller, WorkerJobProtocol.STEP, reply, requestId) }
                             }
                         }
+                        WorkerJobProtocol.NETWORK_OFF -> jobs?.networkOff()
                         WorkerJobProtocol.FORGET -> request.data.getString("job")?.let { jobs?.forget(it) }
                         WorkerJobProtocol.LISTENING ->
                             jobs?.let { engine ->
