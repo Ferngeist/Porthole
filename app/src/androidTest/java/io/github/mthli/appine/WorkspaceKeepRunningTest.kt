@@ -54,8 +54,11 @@ class WorkspaceKeepRunningTest {
     @Test
     fun aKeepRunningCommandThatExitsIsStartedAgain() {
         start("echo up; exit 3")
-        await("a second run") { runs() >= 2 }
-        assertTrue(jobs.list().filter { it.workspaceName == name }.all { "up" in it.output })
+        // A run's row exists before the run has written, so wait for every run's output.
+        await("each run's output") {
+            val rows = jobs.list().filter { it.workspaceName == name }
+            rows.size >= 2 && rows.all { "up" in it.output }
+        }
     }
 
     @Test

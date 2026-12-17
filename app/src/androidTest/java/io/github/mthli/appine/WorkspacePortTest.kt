@@ -76,12 +76,31 @@ class WorkspacePortTest {
     @Test
     fun machineStaysUpUntilAStreamHasDeliveredWhatTheCommandSentBeforeExiting() =
         withApp {
-            val job = startListener("/bin/sh -c 'head -c $PAYLOAD /dev/zero'")
+            val job = startListener("/bin/sh -c 'head -c $BUFFERED /dev/zero'")
             openWhenListening().use { stream ->
-                // The command is gone, and its listener with it, before this client reads a byte.
+                // The command exits only if every byte fits in the socket buffers on the way, since
+                // a client that is not reading holds back a larger writer.
                 await("command to exit") { state(job).terminal }
                 SystemClock.sleep(SETTLE_MS)
-                assertEquals(PAYLOAD, drain(stream))
+                assertEquals(BUFFERED, drain(stream))
+            }
+        }
+
+    @Test
+    fun aStreamDeliversMoreThanTheBuffersHoldWhileItsClientReads() =
+        withApp {
+            val job = startListener("/bin/sh -c 'head -c $LARGE /dev/zero'")
+            openWhenListening().use { stream -> assertEquals(LARGE, drain(stream)) }
+            await("command to exit") { state(job).terminal }
+        }
+
+    @Test
+    fun streamEndsWhenItsMachineEnds() =
+        withApp {
+            startListener("/bin/cat")
+            openWhenListening().use { stream ->
+                checkNotNull(jobs.liveWorkers[workspace]).close()
+                assertEquals(-1, readByte(stream))
             }
         }
 
@@ -175,7 +194,8 @@ class WorkspacePortTest {
     private companion object {
         // An IPv4 listener: the guest loopback does not yet serve IPv4 clients of an IPv6 wildcard.
         const val PORT = 17_891
-        const val PAYLOAD = 4_000_000
+        const val BUFFERED = 100_000
+        const val LARGE = 4_000_000
         const val BUFFER = 64 * 1024
         const val SETTLE_MS = 500L
         const val TIMEOUT = 60_000L

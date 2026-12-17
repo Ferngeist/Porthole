@@ -76,10 +76,13 @@ internal class WorkspaceRelay private constructor(
         }
     }
 
-    /** Poll for a full disconnect without treating the peer's write half-close as a hangup. */
+    /**
+     * Poll for a full disconnect without treating the peer's write half-close as a hangup. The other
+     * pump may close both sides first, and poll never wakes for a closed descriptor, so it re-checks.
+     */
     private fun awaitHangup(side: ParcelFileDescriptor) {
         val poll = StructPollfd().apply { fd = side.fileDescriptor }
-        Os.poll(arrayOf(poll), -1)
+        while (!closed.get() && Os.poll(arrayOf(poll), HANGUP_POLL_MS) == 0) Unit
     }
 
     class Ends(
@@ -90,6 +93,7 @@ internal class WorkspaceRelay private constructor(
 
     companion object {
         private const val BUFFER_BYTES = 32 * 1024
+        private const val HANGUP_POLL_MS = 1_000
         private const val STACK_BYTES = 128L * 1024
 
         fun create(): Ends {
