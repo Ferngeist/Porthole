@@ -171,7 +171,7 @@ class WorkspaceNetworkTest {
                 viewModel = ViewModelProvider(it)[PortholeViewModel::class.java]
                 viewModel.openWorkspace(workspace)
             }
-            await("workspace editor") { viewModel.state.value.workspace != null }
+            await("workspace details") { viewModel.state.value.workspace != null }
             block(viewModel)
         }
     }

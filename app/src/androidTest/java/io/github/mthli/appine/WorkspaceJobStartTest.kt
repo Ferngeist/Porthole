@@ -136,7 +136,7 @@ class WorkspaceJobStartTest {
                 viewModel = ViewModelProvider(it)[PortholeViewModel::class.java]
                 viewModel.openWorkspace(workspace)
             }
-            await("workspace editor") { viewModel.state.value.workspace != null }
+            await("workspace details") { viewModel.state.value.workspace != null }
             scenario.onActivity { viewModel.onCommandChange(command) }
             await("workspace screen") {
                 val current = viewModel.state.value.workspace

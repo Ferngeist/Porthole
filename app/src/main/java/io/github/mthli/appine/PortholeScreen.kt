@@ -2,6 +2,7 @@
 
 package io.github.mthli.appine
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -74,6 +75,7 @@ internal fun PortholeApp(
         onPauseOrDispose { }
     }
 
+    val context = LocalContext.current
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     Box(Modifier.fillMaxSize().imePadding()) {
@@ -93,9 +95,12 @@ internal fun PortholeApp(
             label = "workspace",
         ) { workspace ->
             if (workspace != null) {
-                WorkspaceEditor(
+                WorkspaceDetails(
                     workspace = workspace,
                     onClose = viewModel::closeWorkspace,
+                    onOpenJobs = {
+                        context.startActivity(Intent(context, WorkspaceJobActivity::class.java))
+                    },
                     onCommandChange = viewModel::onCommandChange,
                     onNetworkChange = viewModel::onNetworkChange,
                     onRun = viewModel::runCommand,

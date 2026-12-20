@@ -24,6 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -38,9 +39,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun WorkspaceEditor(
+internal fun WorkspaceDetails(
     workspace: WorkspaceUi,
     onClose: () -> Unit,
+    onOpenJobs: () -> Unit,
     onCommandChange: (String) -> Unit,
     onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
@@ -69,6 +71,11 @@ internal fun WorkspaceEditor(
                         )
                     }
                 },
+                actions = {
+                    TextButton(onClick = onOpenJobs, modifier = Modifier.testTag("open-jobs")) {
+                        Text("Jobs")
+                    }
+                },
                 colors =
                     TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface,
@@ -77,7 +84,8 @@ internal fun WorkspaceEditor(
         },
     ) { padding ->
         ScreenColumn(padding) {
-            workspace.owner?.let { OwnerCard(it, onDetach) }
+            val owner = workspace.owner
+            if (owner != null) OwnerCard(owner, onDetach) else UnownedCard()
             NetworkCard(workspace, onNetworkChange)
             AdvancedCard(
                 workspace = workspace,
@@ -119,6 +127,28 @@ private fun OwnerCard(
             OutlinedButton(onClick = onDetach, modifier = Modifier.testTag("detach")) {
                 Text("Detach")
             }
+        }
+    }
+}
+
+@Composable
+private fun UnownedCard() {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().testTag("unowned"),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Unowned", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "No app owns this workspace. You can run diagnostics on it; it is never assigned to an app " +
+                    "automatically.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
