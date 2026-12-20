@@ -33,6 +33,8 @@ internal data class WorkspaceUi(
     val runMessage: String? = null,
     /** A start refusal that needs an explicit user action before the same command retries once. */
     val blockedRun: WorkspaceJobs.StartCode? = null,
+    val deleting: Boolean = false,
+    val deleteError: String? = null,
 )
 
 internal class PortholeViewModel(
@@ -54,7 +56,12 @@ internal class PortholeViewModel(
                     withContext(workspaceDispatcher) {
                         runCatching {
                             val exists = workspace.contains(name)
-                            exists to if (exists) AppWorkspaces.get(getApplication()).ownerOf(name) else null
+                            val registry = AppWorkspaces.get(getApplication())
+                            Triple(
+                                exists,
+                                if (exists) registry.ownerOf(name) else null,
+                                exists && registry.isDeleting(name),
+                            )
                         }.getOrNull()
                     }
                 if (restored != null && !restored.first) {
@@ -68,10 +75,17 @@ internal class PortholeViewModel(
                     refreshNames()
                 } else {
                     val owner = restored?.second
+                    val deleting = restored?.third == true
                     _state.update { state ->
                         val current = state.workspace
                         if (current?.name == name && current.owner == null && current.runMessage == null) {
-                            state.copy(workspace = current.copy(owner = owner))
+                            state.copy(
+                                workspace =
+                                    current.copy(
+                                        owner = owner,
+                                        deleteError = if (deleting) DELETE_INCOMPLETE else null,
+                                    ),
+                            )
                         } else {
                             state
                         }
@@ -131,11 +145,12 @@ internal class PortholeViewModel(
                 withContext(workspaceDispatcher) {
                     runCatching {
                         workspace.open(name)
-                        AppWorkspaces.get(getApplication()).ownerOf(name)
+                        val registry = AppWorkspaces.get(getApplication())
+                        registry.ownerOf(name) to registry.isDeleting(name)
                     }
                 }
             result
-                .onSuccess { owner ->
+                .onSuccess { (owner, deleting) ->
                     saved[KEY_OPENED] = name
                     _state.update {
                         it.copy(
@@ -148,6 +163,7 @@ internal class PortholeViewModel(
                                     owner = owner,
                                     command = saved.get<String>(KEY_COMMAND + name).orEmpty(),
                                     network = networkSwitch.enabled(name),
+                                    deleteError = if (deleting) DELETE_INCOMPLETE else null,
                                 ),
                         )
                     }
@@ -275,7 +291,11 @@ internal class PortholeViewModel(
                             state
                                 .copy(owners = state.owners - name)
                                 .updateWorkspace(name) {
-                                    it.copy(owner = null, runMessage = "Detached. This workspace is now yours.")
+                                    it.copy(
+                                        owner = null,
+                                        network = false,
+                                        runMessage = "Detached. This workspace is now yours.",
+                                    )
                                 }
                         }
                     }
@@ -284,6 +304,67 @@ internal class PortholeViewModel(
                         it.updateWorkspace(name) { workspace -> workspace.copy(runMessage = message(error)) }
                     }
                 }
+        }
+    }
+
+    /** Permanently deletes the workspace after confirmation; failure keeps access revoked and allows retry. */
+    fun deleteWorkspace() {
+        val current = _state.value.workspace ?: return
+        if (current.deleting) return
+        val name = current.name
+        _state.update {
+            it.updateWorkspace(name) { workspace ->
+                workspace.copy(deleting = true, deleteError = null, owner = null, blockedRun = null, runMessage = null)
+            }
+        }
+        viewModelScope.launch {
+            val deleted =
+                withContext(workspaceDispatcher) {
+                    runCatching { AppWorkspaces.get(getApplication()).delete(name) }.getOrElse { false }
+                }
+            if (deleted) {
+                saved.remove<String>(KEY_OPENED)
+                saved.remove<String>(KEY_COMMAND + name)
+                _state.update { state ->
+                    state.copy(
+                        workspace = null,
+                        names = state.names - name,
+                        owners = state.owners - name,
+                    )
+                }
+                refreshNames()
+            } else {
+                reportDeleteFailure(name)
+            }
+        }
+    }
+
+    private suspend fun reportDeleteFailure(name: String) {
+        val actual =
+            withContext(workspaceDispatcher) {
+                runCatching {
+                    val registry = AppWorkspaces.get(getApplication())
+                    registry.ownerOf(name) to networkSwitch.enabled(name)
+                }.getOrNull()
+            }
+        val owner = actual?.first
+        val revoked = actual != null && owner == null && !actual.second
+        _state.update { state ->
+            val updated =
+                if (owner == null) state.copy(owners = state.owners - name) else state
+            updated.updateWorkspace(name) { workspace ->
+                workspace.copy(
+                    owner = owner,
+                    deleting = false,
+                    deleteError =
+                        if (revoked) {
+                            "Access is revoked, but Porthole couldn't delete this workspace. " +
+                                "Retry to remove its files."
+                        } else {
+                            DELETE_FAILED
+                        },
+                )
+            }
         }
     }
 
@@ -321,6 +402,9 @@ internal class PortholeViewModel(
 
         const val KEY_OPENED = "opened"
         const val KEY_COMMAND = "command:"
+        const val DELETE_INCOMPLETE =
+            "Porthole didn't finish deleting this workspace. Retry to remove its files."
+        const val DELETE_FAILED = "Porthole couldn't delete this workspace. Retry to remove it."
     }
 }
 

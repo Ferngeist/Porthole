@@ -106,6 +106,7 @@ internal fun PortholeApp(
                     onRun = viewModel::runCommand,
                     onRetryBlockedRun = viewModel::retryBlockedRun,
                     onDetach = viewModel::detachWorkspace,
+                    onDelete = viewModel::deleteWorkspace,
                 )
             } else {
                 PortholeTabs(

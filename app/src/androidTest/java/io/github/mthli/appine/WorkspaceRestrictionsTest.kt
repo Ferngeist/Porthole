@@ -295,7 +295,7 @@ class WorkspaceRestrictionsTest {
 
     private fun cleanup(workspace: String) {
         val store = File(LocalWorkspace.directory(context), workspace)
-        runCatching { appWorkspaces.detach(workspace) }.getOrDefault(false)
+        runCatching { appWorkspaces.delete(workspace) }.getOrDefault(false)
         owners.remove(workspace)
         KeepRunningStore(context).all().filter { it.workspaceId == workspace }.forEach {
             KeepRunningStore(context).remove(it.id)

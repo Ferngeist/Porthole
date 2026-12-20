@@ -38,6 +38,15 @@ internal class LocalWorkspace(
             true
         }
 
+    fun delete(name: String): Boolean {
+        if (!NAME.matches(name)) return false
+        val store = File(root, name)
+        synchronized(order) {
+            if (store.exists()) store.deleteRecursively()
+        }
+        return !store.exists()
+    }
+
     private fun importSeed(store: File) {
         check(root.isDirectory || root.mkdirs()) { "Cannot create workspace directory" }
         val staging = File(root, ".${store.name}-import")

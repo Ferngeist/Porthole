@@ -527,6 +527,7 @@ internal class WorkspaceJobs private constructor(
             when {
                 args.size !in 1..MachineProtocol.MAX_ARGUMENTS -> StartCode.INVALID_ARGUMENT
                 !MachineProtocol.valid(args, cwd) -> StartCode.INVALID_ARGUMENT
+                workspaceId in blockedWorkspaces -> StartCode.BUSY
                 foreground.value == null -> StartCode.ACTIVATION_REQUIRED
                 existing?.closing == true || existing?.fenced == true || existing?.worker?.deathConfirmed == true ->
                     StartCode.BUSY
@@ -566,6 +567,7 @@ internal class WorkspaceJobs private constructor(
     private val history = context.getSharedPreferences("workspace-job-history-v3", Context.MODE_PRIVATE)
     private val jobs = linkedMapOf<String, Job>()
     private val generations = mutableMapOf<String, Generation>()
+    private val blockedWorkspaces = mutableSetOf<String>()
     private val revocations = mutableMapOf<String, Revocation>()
     private val executor = ScheduledThreadPoolExecutor(MAX_WORKSPACES)
     private val revoker =
@@ -1110,14 +1112,24 @@ internal class WorkspaceJobs private constructor(
                 .filter { it.workspaceId == workspaceId && it.owner == owner }
                 .map { it.id }
 
+        fun blockAdmission(workspaceId: String) {
+            synchronized(this@WorkspaceJobs) { blockedWorkspaces.add(workspaceId) }
+        }
+
+        fun unblockAdmission(workspaceId: String) {
+            synchronized(this@WorkspaceJobs) { blockedWorkspaces.remove(workspaceId) }
+        }
+
         /**
          * Stops commands in a workspace and closes its streams: all of them when [owner] is null
-         * (owner gone or delete), otherwise only that owner's (Detach). A revoked launch that is
-         * not confirmed spawned ends by killing its machine generation off the locks.
+         * (owner gone or delete), otherwise only that owner's (Detach). With [destroy], the
+         * workspace's machine generation is always killed so storage can be removed only after
+         * worker and broker teardown.
          */
         fun stopWorkspace(
             workspaceId: String,
             owner: AppOwner? = null,
+            destroy: Boolean = false,
         ): Revocation? {
             val revocation =
                 synchronized(this@WorkspaceJobs) {
@@ -1126,17 +1138,21 @@ internal class WorkspaceJobs private constructor(
                         jobs.values.filter { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
                     owned.forEach { it.keepId = null }
                     owned.filter { !it.status.state.terminal }.forEach { it.requestStop() }
-                    val uncertain =
-                        owned
-                            .filter { !it.status.state.terminal && it.launch == Launch.UNCERTAIN }
-                            .mapNotNull { it.generation }
-                            .distinct()
+                    val targets =
+                        if (destroy) {
+                            listOfNotNull(generations[workspaceId])
+                        } else {
+                            owned
+                                .filter { !it.status.state.terminal && it.launch == Launch.UNCERTAIN }
+                                .mapNotNull { it.generation }
+                                .distinct()
+                        }
                     generations[workspaceId]?.streams?.closeAll()
-                    if (uncertain.isEmpty()) {
+                    if (targets.isEmpty()) {
                         revocations[workspaceId]
                     } else {
                         val shared = revocations.getOrPut(workspaceId) { Revocation(workspaceId) }
-                        uncertain.forEach { generation ->
+                        targets.forEach { generation ->
                             generation.fenced = true
                             generation.worker?.let { Machines.fence(it) }
                             shared.addKill(generation) { generation.kill() }

@@ -3,6 +3,7 @@ package io.github.mthli.appine
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import androidx.core.content.edit
 import com.tamimarafat.porthole.api.WorkspaceApi
 import java.io.File
 import java.io.FileNotFoundException
@@ -56,8 +57,13 @@ internal class AppWorkspaces private constructor(
     private val local = LocalWorkspace(appContext)
     private val owners = WorkspaceOwners(appContext)
     private val networkSwitch = WorkspaceNetworkSwitch(appContext)
-    private val pending = mutableMapOf<String, Pending>()
+    private val deleting = Deletions()
+    private val pending = PendingRequests()
     private val lock = Any()
+
+    init {
+        synchronized(lock) { deleting.recoverLocked() }
+    }
 
     fun request(
         caller: AppCaller,
@@ -70,11 +76,11 @@ internal class AppWorkspaces private constructor(
                 return@withRegistry RequestOutcome(reason = WorkspaceApi.INVALID_ARGUMENT)
             }
             val owner = caller.owner()
-            val record = ownerRecordLocked(owner, key)
-            if (record != null && local.contains(record.workspace)) {
+            val record = owners.all().firstOrNull { it.owner == owner && it.key == key }
+            if (record != null && local.contains(record.workspace) && !deleting.contains(record.workspace)) {
                 val enabled = networkSwitch.enabled(record.workspace)
                 if (network && !enabled) {
-                    val token = pendingLocked(caller, key, network = true, record.workspace, existing = true)
+                    val token = pending.issue(caller, key, network = true, record.workspace, existing = true)
                     return@withRegistry RequestOutcome(record.workspace, network = enabled, approval = token)
                 }
                 return@withRegistry RequestOutcome(record.workspace, granted = true, network = enabled)
@@ -82,22 +88,17 @@ internal class AppWorkspaces private constructor(
             val taken =
                 (
                     local.names() +
-                        pending.values
-                            .filterNot {
-                                it.caller.packageName == caller.packageName &&
-                                    it.caller.uid == caller.uid &&
-                                    it.key == key
-                            }.map { it.workspace }
+                        deleting.all() +
+                        pending.takenExcept(caller, key)
                 ).toSet()
             val workspace = WorkspaceNaming.unique(caller.label, taken)
-            val token = pendingLocked(caller, key, network, workspace, existing = false)
+            val token = pending.issue(caller, key, network, workspace, existing = false)
             RequestOutcome(workspace, network = network, approval = token)
         }
 
     fun approval(token: String): ApprovalInfo? =
         synchronized(lock) {
-            purgePendingLocked()
-            val held = pending[token] ?: return null
+            val held = pending.approval(token) ?: return null
             ApprovalInfo(
                 held.caller.label,
                 held.caller.packageName,
@@ -112,7 +113,6 @@ internal class AppWorkspaces private constructor(
         allow: Boolean,
     ): Boolean =
         withRegistry(lock) {
-            purgePendingLocked()
             val held = pending.remove(token) ?: return@withRegistry false
             if (!allow) return@withRegistry false
             val current =
@@ -121,12 +121,15 @@ internal class AppWorkspaces private constructor(
             if (current.certDigest != held.caller.certDigest) return@withRegistry false
             sweepLocked()
             val owner = current.owner()
-            val record = ownerRecordLocked(owner, held.key)
+            val record = owners.all().firstOrNull { it.owner == owner && it.key == held.key }
             if (held.existing || record != null) {
-                val workspace = record?.workspace ?: return@withRegistry false
-                return@withRegistry !held.network || networkSwitch.set(workspace, true)
+                val workspace = record?.workspace
+                workspace != null &&
+                    !deleting.contains(workspace) &&
+                    (!held.network || networkSwitch.set(workspace, true))
+            } else {
+                createOwned(held, current, owner)
             }
-            createOwned(held, current, owner)
         }
 
     fun resolve(
@@ -136,11 +139,13 @@ internal class AppWorkspaces private constructor(
         withRegistry(lock) {
             sweepLocked()
             if (key == null || !LocalWorkspace.isValidName(key)) return@withRegistry null
-            val record = ownerRecordLocked(caller.owner(), key) ?: return@withRegistry null
+            val owner = caller.owner()
+            val record = owners.all().firstOrNull { it.owner == owner && it.key == key } ?: return@withRegistry null
             if (!local.contains(record.workspace)) {
                 owners.remove(record.workspace)
                 return@withRegistry null
             }
+            if (deleting.contains(record.workspace)) return@withRegistry null
             Status(record.workspace, record.owner, networkSwitch.enabled(record.workspace))
         }
 
@@ -150,7 +155,9 @@ internal class AppWorkspaces private constructor(
     ): Boolean =
         withRegistry(lock) {
             sweepLocked()
-            owners.record(workspace)?.owner == caller.owner() && local.contains(workspace)
+            owners.record(workspace)?.owner == caller.owner() &&
+                local.contains(workspace) &&
+                !deleting.contains(workspace)
         }
 
     /**
@@ -165,7 +172,7 @@ internal class AppWorkspaces private constructor(
                 val record = owners.record(workspace)
                 val open = local.contains(workspace)
                 when {
-                    !open || (owner != null && record?.owner != owner) -> false
+                    !open || deleting.contains(workspace) || (owner != null && record?.owner != owner) -> false
                     owner == null -> true
                     PackageIdentity.installedOwner(appContext.packageManager, owner.packageName) == owner -> true
                     else -> {
@@ -212,21 +219,66 @@ internal class AppWorkspaces private constructor(
         val revoked =
             withRegistry(lock) {
                 sweepLocked()
-                val record = owners.record(workspace)
-                if (record != null) {
-                    if (!owners.remove(workspace)) return@withRegistry false
-                    WorkspaceJobs.get(appContext).appCommands.stopWorkspace(workspace, record.owner)
-                }
-                if (!networkSwitch.set(workspace, false)) return@withRegistry false
-                val worker = WorkspaceJobs.get(appContext).liveWorkers[workspace]
-                worker?.commands?.networkOff()
-                true
+                revokeAccessLocked(workspace, destroy = false)
             }
         if (!revoked) return false
         return WorkspaceJobs
             .get(appContext)
             .appCommands
-            .awaitRevocation(workspace, DETACH_REVOCATION_TIMEOUT_MS)
+            .awaitRevocation(workspace, REVOCATION_TIMEOUT_MS)
+    }
+
+    /**
+     * Permanently removes a workspace after revoking access and confirming worker/broker teardown.
+     * On failure access stays revoked and a retry repeats the remaining cleanup; true only once the
+     * store and its settings are gone.
+     */
+    fun delete(workspace: String): Boolean {
+        if (!LocalWorkspace.isValidName(workspace)) return false
+        val jobs = WorkspaceJobs.get(appContext)
+        val store = File(LocalWorkspace.directory(appContext), workspace)
+        val token =
+            withRegistry(lock) {
+                sweepLocked()
+                val marked = deleting.mark(workspace)
+                if (marked != null) {
+                    jobs.appCommands.blockAdmission(workspace)
+                    marked.takeIf { revokeAccessLocked(workspace, destroy = true) }
+                } else {
+                    null
+                }
+            }
+        if (token == null) return false
+        val ready =
+            jobs.appCommands.awaitRevocation(workspace, REVOCATION_TIMEOUT_MS) &&
+                runCatching { Machines.assertIdle(store) }.isSuccess
+        if (!ready) return false
+        // Provisioning takes this lock too, so the tombstoned name stays reserved until storage,
+        // ownership and settings are all clean instead of a replacement losing its new grant.
+        return withRegistry(lock) { deleting.finish(workspace, jobs, token) }
+    }
+
+    /** True while a delete has started but not finished; the workspace is still offered for retry. */
+    fun isDeleting(workspace: String): Boolean =
+        synchronized(lock) {
+            LocalWorkspace.isValidName(workspace) && deleting.contains(workspace)
+        }
+
+    /** Shared Detach/Delete revocation; caller holds the registry lock. */
+    private fun revokeAccessLocked(
+        workspace: String,
+        destroy: Boolean,
+    ): Boolean {
+        val record = owners.record(workspace)
+        if (record != null && !owners.remove(workspace)) return false
+        val jobs = WorkspaceJobs.get(appContext)
+        if (destroy) jobs.appCommands.blockAdmission(workspace)
+        val owner = if (destroy) null else record?.owner
+        if (destroy || owner != null) jobs.appCommands.stopWorkspace(workspace, owner, destroy)
+        if (!networkSwitch.set(workspace, false)) return false
+        val worker = jobs.liveWorkers[workspace]
+        worker?.commands?.networkOff()
+        return true
     }
 
     fun openStream(
@@ -238,12 +290,14 @@ internal class AppWorkspaces private constructor(
         val reserved =
             withRegistry(lock) {
                 sweepLocked()
+                val owner = caller.owner()
                 val record =
-                    ownerRecordLocked(caller.owner(), key)
+                    owners.all().firstOrNull { it.owner == owner && it.key == key }
                         ?: throw FileNotFoundException("Workspace access not granted")
-                if (!local.contains(record.workspace)) {
-                    owners.remove(record.workspace)
-                    throw FileNotFoundException("Workspace is not open")
+                val open = local.contains(record.workspace)
+                if (!open || deleting.contains(record.workspace)) {
+                    if (!open) owners.remove(record.workspace)
+                    throw FileNotFoundException(if (open) "Workspace access not granted" else "Workspace is not open")
                 }
                 WorkspaceJobs.get(appContext).ports.reserve(record.workspace, port)
             }
@@ -255,13 +309,13 @@ internal class AppWorkspaces private constructor(
         caller: AppCaller,
         owner: AppOwner,
     ): Boolean {
-        val taken = local.names().toSet()
+        val taken = local.names().toSet() + deleting.all()
         var workspace =
             held.workspace.takeIf {
                 it !in taken && LocalWorkspace.isValidName(it)
             } ?: WorkspaceNaming.unique(caller.label, taken)
         if (!local.create(workspace)) {
-            workspace = WorkspaceNaming.unique(caller.label, local.names().toSet())
+            workspace = WorkspaceNaming.unique(caller.label, local.names().toSet() + deleting.all())
             if (!local.create(workspace)) return false
         }
         if (!owners.save(WorkspaceOwnerRecord(workspace, held.key, owner))) {
@@ -289,32 +343,123 @@ internal class AppWorkspaces private constructor(
         gone.forEach { WorkspaceJobs.get(appContext).appCommands.stopWorkspace(it) }
     }
 
-    private fun ownerRecordLocked(
-        owner: AppOwner,
-        key: String,
-    ): WorkspaceOwnerRecord? = owners.all().firstOrNull { it.owner == owner && it.key == key }
+    /** Durable delete tombstones: the name stays reserved and access stays revoked across restarts. */
+    private inner class Deletions {
+        private val saved = appContext.getSharedPreferences("workspace-deleting-v2", Context.MODE_PRIVATE)
 
-    private fun pendingLocked(
-        caller: AppCaller,
-        key: String,
-        network: Boolean,
-        workspace: String,
-        existing: Boolean,
-    ): String {
-        purgePendingLocked()
-        pending.values.removeAll {
-            it.caller.packageName == caller.packageName && it.caller.uid == caller.uid && it.key == key
+        fun all(): Set<String> =
+            saved
+                .all
+                .keys
+                .filter { LocalWorkspace.isValidName(it) && token(it) != null }
+                .toSet()
+
+        fun entries(): Map<String, String> =
+            all().mapNotNull { workspace -> token(workspace)?.let { workspace to it } }.toMap()
+
+        fun token(workspace: String): String? = saved.getString(workspace, null)?.takeIf { it.isNotBlank() }
+
+        fun contains(workspace: String): Boolean = token(workspace) != null
+
+        fun mark(workspace: String): String? {
+            val token = UUID.randomUUID().toString()
+            val before = token(workspace)
+            val update = saved.edit().putString(workspace, token)
+            if (update.commit()) return token
+            saved.edit { if (before == null) remove(workspace) else putString(workspace, before) }
+            return null
         }
-        val token = UUID.randomUUID().toString()
-        val now = SystemClock.elapsedRealtime()
-        pending[token] =
-            Pending(caller, key, network, workspace, existing, now + APPROVAL_TIMEOUT_MS)
-        return token
+
+        fun clear(
+            workspace: String,
+            token: String,
+        ): Boolean {
+            if (this.token(workspace) != token) return false
+            val update = saved.edit().remove(workspace)
+            if (update.commit()) return true
+            saved.edit { putString(workspace, token) }
+            return false
+        }
+
+        fun finish(
+            workspace: String,
+            jobs: WorkspaceJobs,
+            token: String,
+        ): Boolean {
+            if (this.token(workspace) != token) return false
+            val cleaned =
+                local.delete(workspace) &&
+                    owners.remove(workspace) &&
+                    networkSwitch.remove(workspace) &&
+                    clear(workspace, token)
+            if (!cleaned) return false
+            jobs.appCommands.unblockAdmission(workspace)
+            return true
+        }
+
+        /** Re-applies durable delete state after a host restart before anything can reuse the name. */
+        fun recoverLocked() {
+            val jobs = WorkspaceJobs.get(appContext)
+            for ((workspace, token) in entries()) {
+                jobs.appCommands.blockAdmission(workspace)
+                val ownerRemoved = owners.remove(workspace)
+                networkSwitch.set(workspace, false)
+                jobs.appCommands.stopWorkspace(workspace, destroy = true)
+                if (!local.contains(workspace) && ownerRemoved) {
+                    val settingsRemoved = networkSwitch.remove(workspace)
+                    if (settingsRemoved && clear(workspace, token)) {
+                        jobs.appCommands.unblockAdmission(workspace)
+                    }
+                }
+            }
+        }
     }
 
-    private fun purgePendingLocked() {
-        val now = SystemClock.elapsedRealtime()
-        pending.values.removeAll { it.expiresAt <= now }
+    private inner class PendingRequests {
+        private val entries = mutableMapOf<String, Pending>()
+
+        fun approval(token: String): Pending? {
+            purge()
+            return entries[token]
+        }
+
+        fun remove(token: String): Pending? {
+            purge()
+            return entries.remove(token)
+        }
+
+        fun takenExcept(
+            caller: AppCaller,
+            key: String,
+        ): List<String> =
+            entries.values
+                .filterNot {
+                    it.caller.packageName == caller.packageName &&
+                        it.caller.uid == caller.uid &&
+                        it.key == key
+                }.map { it.workspace }
+
+        fun issue(
+            caller: AppCaller,
+            key: String,
+            network: Boolean,
+            workspace: String,
+            existing: Boolean,
+        ): String {
+            purge()
+            entries.values.removeAll {
+                it.caller.packageName == caller.packageName && it.caller.uid == caller.uid && it.key == key
+            }
+            val token = UUID.randomUUID().toString()
+            val now = SystemClock.elapsedRealtime()
+            entries[token] = Pending(caller, key, network, workspace, existing, now + APPROVAL_TIMEOUT_MS)
+            return token
+        }
+
+        private fun purge() {
+            val now = SystemClock.elapsedRealtime()
+            entries.values.removeAll { it.expiresAt <= now }
+        }
     }
 
     companion object {
@@ -336,7 +481,7 @@ internal class AppWorkspaces private constructor(
             block: () -> T,
         ): T = synchronized(lock) { block() }
 
-        /** Detach's wait bounds the worker reply timeout with a margin; it never blocks the main thread. */
-        private const val DETACH_REVOCATION_TIMEOUT_MS = WORKER_START_TIMEOUT_MS + 10_000L
+        /** Revocation waits bound the worker reply timeout with a margin; never called on the main thread. */
+        private const val REVOCATION_TIMEOUT_MS = WORKER_START_TIMEOUT_MS + 10_000L
     }
 }

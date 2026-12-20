@@ -44,6 +44,14 @@ internal class WorkspaceNetworkSwitch(
         saved.edit { putBoolean(workspace, before) }
         return false
     }
+
+    fun remove(workspace: String): Boolean {
+        val before = saved.getBoolean(workspace, false)
+        val update = saved.edit().remove(workspace)
+        if (update.commit()) return true
+        saved.edit { putBoolean(workspace, before) }
+        return false
+    }
 }
 
 /**
