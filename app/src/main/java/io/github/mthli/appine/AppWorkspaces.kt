@@ -209,15 +209,20 @@ internal class AppWorkspaces private constructor(
         }
 
     fun detach(workspace: String): Boolean {
-        val removed =
+        val revoked =
             withRegistry(lock) {
                 sweepLocked()
-                val record = owners.record(workspace) ?: return@withRegistry true
-                if (!owners.remove(workspace)) return@withRegistry false
-                WorkspaceJobs.get(appContext).appCommands.stopWorkspace(workspace, record.owner)
+                val record = owners.record(workspace)
+                if (record != null) {
+                    if (!owners.remove(workspace)) return@withRegistry false
+                    WorkspaceJobs.get(appContext).appCommands.stopWorkspace(workspace, record.owner)
+                }
+                if (!networkSwitch.set(workspace, false)) return@withRegistry false
+                val worker = WorkspaceJobs.get(appContext).liveWorkers[workspace]
+                worker?.commands?.networkOff()
                 true
             }
-        if (!removed) return false
+        if (!revoked) return false
         return WorkspaceJobs
             .get(appContext)
             .appCommands

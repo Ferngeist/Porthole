@@ -997,10 +997,8 @@ internal class WorkspaceJobs private constructor(
             keepRunning: Boolean,
             caller: AppCaller,
         ): Start {
-            if (!WorkspaceJobService.notificationsEnabled(context)) return Start(StartCode.NOTIFICATIONS_REQUIRED)
-            if (keepRunning && !ignoresBatteryOptimizations(context)) {
-                return Start(StartCode.BATTERY_EXEMPTION_REQUIRED)
-            }
+            val blocked = startBlocked(workspaceId, keepRunning, caller)
+            if (blocked != null) return Start(blocked)
             val keep =
                 if (keepRunning) {
                     KeepRunningCommand(UUID.randomUUID().toString(), workspaceId, argv, cwd, owner = caller.owner())
@@ -1026,6 +1024,18 @@ internal class WorkspaceJobs private constructor(
                 }
             return if (result.code == StartCode.ACTIVATION_REQUIRED) Start(StartCode.SERVICE_UNAVAILABLE) else result
         }
+
+        private fun startBlocked(
+            workspaceId: String,
+            keepRunning: Boolean,
+            caller: AppCaller,
+        ): StartCode? =
+            when {
+                !AppWorkspaces.get(context).owns(caller, workspaceId) -> StartCode.NOT_GRANTED
+                !WorkspaceJobService.notificationsEnabled(context) -> StartCode.NOTIFICATIONS_REQUIRED
+                keepRunning && !ignoresBatteryOptimizations(context) -> StartCode.BATTERY_EXEMPTION_REQUIRED
+                else -> null
+            }
 
         /** Brings up the foreground service from a visible Porthole surface; false when it cannot start. */
         suspend fun activateForeground(): Boolean {
