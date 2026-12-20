@@ -45,6 +45,10 @@ internal class MachineSession(
         network?.revoke()
     }
 
+    fun networkOff() {
+        network?.networkOff()
+    }
+
     fun awaitBroker() {
         broker?.join()
     }

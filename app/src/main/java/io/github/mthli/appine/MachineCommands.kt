@@ -61,9 +61,10 @@ internal class MachineCommands(
         runCatching { transport.send(MachineProtocol.FORGET, Bundle().apply { putString(KEY_ID, id) }) }
     }
 
-    /** Ends the guest's open host sockets; the host refuses new ones once the workspace's switch is off. */
+    /** Ends the workspace's open host sockets and relays; new dials are refused off-switch. */
     fun networkOff() {
         if (!session.isInitialized || state.closing) return
+        session.networkOff()
         runCatching {
             transport.send(MachineProtocol.STEP, Bundle().apply { putBoolean(KEY_NETWORK_OFF, true) })
         }

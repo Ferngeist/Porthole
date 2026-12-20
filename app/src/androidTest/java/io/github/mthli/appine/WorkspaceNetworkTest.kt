@@ -1,7 +1,10 @@
 package io.github.mthli.appine
 
 import android.Manifest
+import android.os.Binder
 import android.os.Build
+import android.os.Parcel
+import android.os.Process
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -10,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -70,6 +74,28 @@ class WorkspaceNetworkTest {
             assertEquals(job.output, 0, job.status.exitCode)
             assertTrue(job.output, "Server:\t\t1.1.1.1" in job.output && "Name:\texample.com" in job.output)
         }
+
+    @Test
+    fun hostRefusesPrivateUdpFromACraftedWorkerBinderCall() {
+        // A hostile worker can call the broker endpoint directly with any address: the host
+        // checks the destination itself, independent of guest kernel policy.
+        val broker = NetworkBroker(context, Binder(), Process.myUid()) { true }
+        val request = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            request.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+            request.writeInt(WorkspaceNetworkPolicy.SOCK_DGRAM)
+            request.writeByteArray(byteArrayOf(10, 0, 2, 2))
+            request.writeInt(53)
+            assertTrue(broker.endpoint.transact(NetworkBroker.DIAL, request, reply, 0))
+            reply.readException()
+            assertEquals(WorkspaceNetworkPolicy.ENETUNREACH, reply.readInt())
+            assertNull(reply.readTypedObject(android.os.ParcelFileDescriptor.CREATOR))
+        } finally {
+            reply.recycle()
+            request.recycle()
+        }
+    }
 
     @Test
     fun withNetworkOnPrivateAddressesAreStillRefused() =

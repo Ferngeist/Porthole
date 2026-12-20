@@ -18,6 +18,7 @@ import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -69,6 +70,7 @@ internal class NetworkBroker(
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val accepting = AtomicBoolean(true)
+    private val relays = CopyOnWriteArrayList<WorkspaceUdpRelay>()
 
     val endpoint: IBinder =
         object : Binder() {
@@ -89,7 +91,17 @@ internal class NetworkBroker(
             }
         }
 
-    fun revoke() = accepting.set(false)
+    fun revoke() {
+        accepting.set(false)
+        cut()
+    }
+
+    /** Ends this workspace's open host sockets and relays; dials stay refused while the switch is off. */
+    fun networkOff() = cut()
+
+    private fun cut() {
+        relays.forEach(WorkspaceUdpRelay::stop)
+    }
 
     private fun dial(
         data: Parcel,
@@ -102,7 +114,13 @@ internal class NetworkBroker(
         var descriptor: ParcelFileDescriptor? = null
         if (errno == 0) {
             try {
-                descriptor = open(type, InetAddress.getByAddress(address), port)
+                val peer = InetAddress.getByAddress(address)
+                descriptor =
+                    if (type == WorkspaceNetworkPolicy.SOCK_DGRAM) {
+                        openRelay()
+                    } else {
+                        openStream(peer, port)
+                    }
             } catch (error: ErrnoException) {
                 errno = error.errno
             } catch (_: IOException) {
@@ -113,21 +131,44 @@ internal class NetworkBroker(
         descriptor.use { reply.writeTypedObject(it, 0) }
     }
 
-    /** A stream connected to [address], or an unconnected datagram socket of its family. */
-    private fun open(
-        type: Int,
+    private fun openStream(
         address: InetAddress,
         port: Int,
     ): ParcelFileDescriptor {
         val network = connectivity.activeNetwork ?: throw ErrnoException("network", OsConstants.ENETUNREACH)
         val family = if (address is Inet6Address) OsConstants.AF_INET6 else OsConstants.AF_INET
-        val socket = Os.socket(family, type, 0)
+        val socket = Os.socket(family, WorkspaceNetworkPolicy.SOCK_STREAM, 0)
         try {
             network.bindSocket(socket)
-            if (type == WorkspaceNetworkPolicy.SOCK_STREAM) connect(socket, address, port)
+            connect(socket, address, port)
             return ParcelFileDescriptor.dup(socket)
         } finally {
             Os.close(socket)
+        }
+    }
+
+    /** A SEQPACKET pair: the worker gets one end, the host relay owns the other and every socket. */
+    private fun openRelay(): ParcelFileDescriptor {
+        val network = connectivity.activeNetwork ?: throw ErrnoException("network", OsConstants.ENETUNREACH)
+        val ends = arrayOf(FileDescriptor(), FileDescriptor())
+        val type =
+            OsConstants.SOCK_SEQPACKET or OsConstants.SOCK_NONBLOCK or OsConstants.SOCK_CLOEXEC
+        Os.socketpair(OsConstants.AF_UNIX, type, 0, ends[0], ends[1])
+        var ok = false
+        try {
+            val worker = ParcelFileDescriptor.dup(ends[1])
+            Os.close(ends[1])
+            lateinit var relay: WorkspaceUdpRelay
+            relay = WorkspaceUdpRelay(ends[0], network, { enabled() }) { relays.remove(relay) }
+            relays.add(relay)
+            relay.start()
+            ok = true
+            return worker
+        } finally {
+            if (!ok) {
+                runCatching { Os.close(ends[0]) }
+                runCatching { Os.close(ends[1]) }
+            }
         }
     }
 

@@ -108,8 +108,8 @@ internal object WorkspaceNative {
 
     /**
      * The worker's end of the network broker, called from the runtime on its own threads.
-     * [dial] returns a connected descriptor (a datagram socket is unconnected), or a negated errno;
-     * [dns] returns the answer to a raw DNS query, or null. The descriptor now belongs to the caller.
+     * [dial] returns a connected stream descriptor or a datagram relay descriptor, or a negated
+     * errno; [dns] returns the answer to a raw DNS query, or null. The descriptor belongs to the caller.
      */
     class Network(
         private val endpoint: IBinder,
