@@ -87,19 +87,28 @@ internal fun WorkspaceJobsScreen(
     val context = LocalContext.current
     val jobs = remember(context) { WorkspaceJobs.get(context) }
     var rows by remember { mutableStateOf(jobs.list()) }
+    var notify by remember { mutableStateOf(WorkspaceJobService.notificationsEnabled(context)) }
     var exempt by remember { mutableStateOf(ignoresBatteryOptimizations(context)) }
+    var serviceActive by remember { mutableStateOf(jobs.isActive) }
+    var hasSaved by remember { mutableStateOf(KeepRunningStore(context).all().isNotEmpty()) }
     var resumed by remember { mutableStateOf(false) }
 
     LifecycleResumeEffect(Unit) {
         resumed = true
+        WorkspaceJobService.resumeKeepRunning(context)
         rows = jobs.list()
+        notify = WorkspaceJobService.notificationsEnabled(context)
         exempt = ignoresBatteryOptimizations(context)
+        serviceActive = jobs.isActive
+        hasSaved = KeepRunningStore(context).all().isNotEmpty()
         onPauseOrDispose { resumed = false }
     }
 
     LaunchedEffect(resumed) {
         while (resumed) {
             rows = jobs.list()
+            serviceActive = jobs.isActive
+            hasSaved = KeepRunningStore(context).all().isNotEmpty()
             delay(REFRESH_INTERVAL_MS)
         }
     }
@@ -110,13 +119,25 @@ internal fun WorkspaceJobsScreen(
         bottomBar = bottomBar,
     ) { padding ->
         JobsContent(
+            notify = notify,
             exempt = exempt,
+            serviceActive = serviceActive,
+            hasSaved = hasSaved,
             rows = rows,
             onStop = { jobId ->
                 jobs.stopFromHost(jobId)
                 rows = jobs.list()
             },
+            onNotificationGrant = {
+                notify = WorkspaceJobService.notificationsEnabled(context)
+                rows = jobs.list()
+                WorkspaceJobService.resumeKeepRunning(context)
+            },
             onAllowBackground = { requestBackgroundExemption(context) },
+            onStartService = {
+                WorkspaceJobService.requestForegroundFromVisible(context)
+                rows = jobs.list()
+            },
             onOpenAppSettings = { context.startActivity(appSettings(context)) },
             modifier = Modifier.padding(padding),
         )
@@ -125,10 +146,15 @@ internal fun WorkspaceJobsScreen(
 
 @Composable
 private fun JobsContent(
+    notify: Boolean,
     exempt: Boolean,
+    serviceActive: Boolean,
+    hasSaved: Boolean,
     rows: List<WorkspaceJobs.Row>,
     onStop: (String) -> Unit,
+    onNotificationGrant: () -> Unit,
     onAllowBackground: () -> Unit,
+    onStartService: () -> Unit,
     onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -141,6 +167,19 @@ private fun JobsContent(
             contentPadding = PaddingValues(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (!notify) {
+                item("notifications") {
+                    JobNotificationGuidance(onPermissionGrant = onNotificationGrant)
+                }
+            }
+            if (notify && hasSaved && !serviceActive) {
+                item("foreground") {
+                    JobForegroundGuidance(
+                        onRetry = onStartService,
+                        onOpenAppSettings = onOpenAppSettings,
+                    )
+                }
+            }
             if (!exempt) {
                 item("background") {
                     BackgroundRestrictedCard(onAllow = onAllowBackground, onOpenAppSettings = onOpenAppSettings)
@@ -275,6 +314,95 @@ private fun JobNotificationCard(
                 ) {
                     Text("Notification settings")
                 }
+            }
+        }
+    }
+}
+
+/** Foreground service activation guidance, distinct from notification permission and battery exemption. */
+@Composable
+internal fun JobForegroundGuidance(
+    onRetry: () -> Unit,
+    onOpenAppSettings: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+    val openSettings = onOpenAppSettings ?: { settings.launch(applicationSettings(context)) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("jobs-foreground"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Filled.Warning, contentDescription = null)
+                Text("Foreground service required", style = MaterialTheme.typography.titleMedium)
+            }
+            Text(
+                "Android blocked Porthole from starting its workspace job service. Allow Porthole to run in " +
+                    "the background in app settings, then retry.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(onClick = onRetry, modifier = Modifier.testTag("jobs-foreground-retry")) {
+                Text(RETRY_LABEL)
+            }
+            TextButton(
+                onClick = openSettings,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+            ) {
+                Text("App settings")
+            }
+        }
+    }
+}
+
+/** Battery exemption guidance for a command blocked by keep-running requirements. */
+@Composable
+internal fun JobBatteryGuidance(onPermissionGrant: () -> Unit) {
+    val context = LocalContext.current
+    val allow =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (ignoresBatteryOptimizations(context)) onPermissionGrant()
+        }
+    val settings =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (ignoresBatteryOptimizations(context)) onPermissionGrant()
+        }
+    val onAllow = {
+        try {
+            allow.launch(batteryExemptionRequest(context))
+        } catch (_: ActivityNotFoundException) {
+            settings.launch(applicationSettings(context))
+        }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("jobs-battery"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Background running required", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Keep-running commands need Porthole exempt from battery optimization. " +
+                    backgroundGuidance(Build.MANUFACTURER),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(onClick = onAllow, modifier = Modifier.testTag("jobs-battery-allow")) {
+                Text("Allow background running")
+            }
+            TextButton(onClick = { settings.launch(applicationSettings(context)) }) {
+                Text("App settings")
             }
         }
     }

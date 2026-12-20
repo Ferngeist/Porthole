@@ -223,17 +223,22 @@ private fun AdvancedCard(
             ) {
                 Text("Run")
             }
-            if (workspace.blockedRun == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED) {
-                JobNotificationGuidance(onPermissionGrant = onRetryBlockedRun)
-            } else {
-                workspace.runMessage?.let { message ->
-                    Text(
-                        message,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            when (workspace.blockedRun) {
+                WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED ->
+                    JobNotificationGuidance(onPermissionGrant = onRetryBlockedRun)
+                WorkspaceJobs.StartCode.BATTERY_EXEMPTION_REQUIRED ->
+                    JobBatteryGuidance(onPermissionGrant = onRetryBlockedRun)
+                WorkspaceJobs.StartCode.ACTIVATION_REQUIRED, WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE ->
+                    JobForegroundGuidance(onRetry = onRetryBlockedRun)
+                else ->
+                    workspace.runMessage?.let { message ->
+                        Text(
+                            message,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
             }
         }
     }

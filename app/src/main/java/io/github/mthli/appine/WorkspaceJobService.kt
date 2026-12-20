@@ -78,6 +78,15 @@ class WorkspaceJobService : Service() {
         private const val NOTIFICATION = 7021
         private const val FOREGROUND_TIMEOUT_MS = 5_000L
 
+        /** Starts the service from a visible Porthole screen; failures leave the guidance card in place. */
+        fun requestForegroundFromVisible(context: Context) {
+            try {
+                context.startForegroundService(Intent(context, WorkspaceJobService::class.java))
+            } catch (_: IllegalStateException) {
+                // The Jobs screen keeps showing the foreground guidance until the user retries.
+            }
+        }
+
         suspend fun requestForeground(
             context: Context,
             foreground: StateFlow<WorkspaceJobService?>,

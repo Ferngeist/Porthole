@@ -234,7 +234,7 @@ internal class PortholeViewModel(
                             .startFromHost(name, directory, listOf("/bin/sh", "-c", command), "")
                     }
                 val code = start?.code
-                val blocked = code?.takeIf { it == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED }
+                val blocked = code?.takeIf(::actionableStart)
                 _state.update {
                     it.updateWorkspace(name) { workspace ->
                         workspace.copy(
@@ -324,14 +324,26 @@ internal class PortholeViewModel(
     }
 }
 
+internal fun actionableStart(code: WorkspaceJobs.StartCode): Boolean =
+    when (code) {
+        WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED,
+        WorkspaceJobs.StartCode.BATTERY_EXEMPTION_REQUIRED,
+        WorkspaceJobs.StartCode.ACTIVATION_REQUIRED,
+        WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE,
+        -> true
+        else -> false
+    }
+
 internal fun startMessage(code: WorkspaceJobs.StartCode): String =
     when (code) {
         WorkspaceJobs.StartCode.ACCEPTED -> "Started. Follow its output on the Jobs tab."
-        WorkspaceJobs.StartCode.ACTIVATION_REQUIRED, WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE ->
-            "Porthole couldn't start the workspace job service. Try again."
+        WorkspaceJobs.StartCode.ACTIVATION_REQUIRED ->
+            "Android blocked Porthole's foreground job service. Allow background running or open app settings, then retry."
+        WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE ->
+            "Porthole's foreground job service didn't start. Try again or open app settings."
         WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED -> "Allow workspace job notifications to run commands."
         WorkspaceJobs.StartCode.BATTERY_EXEMPTION_REQUIRED ->
-            "Keep running needs Porthole to run in the background. Allow it on the Jobs tab, then run again."
+            "Keep running needs Porthole to run in the background. Allow background running, then retry."
         WorkspaceJobs.StartCode.INVALID_ARGUMENT -> "The command is too long or contains a NUL character."
         WorkspaceJobs.StartCode.BUSY -> "Too many jobs are running. Stop one and retry."
         WorkspaceJobs.StartCode.FAILED -> "Porthole couldn't record the job. Retry."

@@ -88,8 +88,11 @@ internal fun ignoresBatteryOptimizations(context: Context): Boolean =
 internal fun batteryExemptionRequest(context: Context): Intent =
     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())
 
-internal fun appSettings(context: Context): Intent =
+internal fun applicationSettings(context: Context): Intent =
     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+
+internal fun appSettings(context: Context): Intent =
+    applicationSettings(context)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
 /**
