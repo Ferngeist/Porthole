@@ -7,7 +7,9 @@ Porthole runs ARM64 Linux workloads on Android: persistent Alpine workspaces, co
 ## What's here
 
 - `app/`: the Android app for persistent Alpine workspaces.
-- `porthole-api/` and `portholeClient/`: the contract version 2 workspace API and a standalone example client.
+- `porthole-api/`: the contract version 2 workspace API.
+- `exampleClient/`: the documented gateway client example using only public contract version 2.
+- `portholeClient/`: the smaller standalone client used by the app's device tests.
 - [`native/`](native/README.md): the JNI bridge to the runtime (`libappine.so`) and the Gradle tasks that build it.
 - [`vendor/appine`](UPSTREAM.md): the runtime, a fork of [Appine](https://github.com/mthli/appine), as a git submodule.
 
@@ -45,20 +47,27 @@ The first build downloads the Alpine minirootfs with `vendor/appine/scripts/fetc
 
 ## Connect from another Android app
 
-An app asks Porthole for an app-owned workspace, runs commands in it, and connects to ports that
-a command is listening on. The example client requests a workspace, runs a setup command and a
-keep-running listener, and connects to the listener's port:
+An app asks Porthole for an app-owned workspace, installs and runs its gateway, connects to a
+port that the gateway is listening on, reconnects after the client process exits, and stops its
+command. The example client walks through the whole journey, including approval and denial,
+foreground activation, persistent start, output, port communication, Stop and grant loss:
 
 ```sh
-./gradlew :portholeClient:assembleDebug
+./gradlew :exampleClient:assembleDebug
 ```
 
-For other clients, declare `com.tamimarafat.porthole.discovery` as a provider under `<queries>`
-and request the `com.tamimarafat.porthole.permission.CONNECT_SERVICE` permission in the client manifest.
-Call `requestWorkspace`, `workspace`, `run`, `read` and `stop` on the provider with contract version 2
-as defined by [WorkspaceApi](porthole-api/src/main/java/com/tamimarafat/porthole/api/WorkspaceApi.kt).
-The first `requestWorkspace` returns an approval intent for the app to launch from the foreground;
-after approval the app owns that workspace until the user detaches or deletes it. Open a stream for
+No manual guest setup in Porthole is needed: the example runs its own install command inside its
+workspace and saves the gateway as a keep-running command. Porthole's job UI offers an individual
+Stop for each command; there is no Stop all action. A workspace's worker closes as soon as its
+last command finishes and its last stream closes, while keep-running commands are restarted by
+Porthole after exits and reboots when permissions allow.
+
+[Client integration](docs/client-integration.md) documents the contract version 2 flow and how
+to handle restricted background execution, permission recovery and revoked access. For any
+client, declare `com.tamimarafat.porthole.discovery` as a provider under `<queries>` and request
+the `com.tamimarafat.porthole.permission.CONNECT_SERVICE` permission in the manifest. Call
+`requestWorkspace`, `workspace`, `run`, `read` and `stop` on the provider as defined by
+[WorkspaceApi](porthole-api/src/main/java/com/tamimarafat/porthole/api/WorkspaceApi.kt), and open
 `streamUri(key, port)` in `rw` mode to reach a loopback port in the workspace.
 
 ## License

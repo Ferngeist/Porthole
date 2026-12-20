@@ -77,7 +77,7 @@ modes of `AppineWorkerService`.
 | `TERMINATE` | none | the worker exits |
 
 - **Lifetime.** A machine is up while anything holds it: a live command, an open bridge stream or
-  a file operation. It closes 30 s after the last holder ends. Holding is a reference count in
+  a file operation. It closes as soon as the last holder ends. Holding is a reference count in
   `Machines`, which also owns the per-store lock, so two machines can never open one store.
 - **Files.** While a machine is up, host file operations go through its broker; while it is down
   they open the store directly. Callers do not see the difference.
@@ -167,8 +167,12 @@ Contract version 1 (service discovery, signed fingerprints, per-run grants) is r
 
 ## Foreground and background
 
-One foreground service, the current `WorkspaceJobService`, runs while any machine is up and shows
-"N commands running" with a Stop all action. `ServiceHostService` is removed.
+One foreground service, the current `WorkspaceJobService`, runs while machines are up or saved
+keep-running commands await restart, and shows the workspace jobs notification. The Jobs screen
+offers an individual Stop for each command; there is no Stop all action. A machine closes as soon
+as its last command ends and its last stream closes; keep-running commands are restarted by
+Porthole, including after backoff and reboot. The service stops once no machine is up, no
+keep-running commands remain and its idle check elapses. `ServiceHostService` is removed.
 
 At boot, a `BOOT_COMPLETED` receiver starts it when keep-running commands are saved. If Porthole's
 process dies, its workers die with it; the service's restart brings the keep-running commands back.

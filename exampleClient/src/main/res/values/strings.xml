@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Porthole Gateway Example</string>
+    <string name="workspace_key">Workspace key</string>
+    <string name="default_workspace_key">gateway</string>
+    <string name="network">Allow workspace network access</string>
+    <string name="request_workspace">Request workspace</string>
+    <string name="install_gateway">Install gateway</string>
+    <string name="start_gateway">Start gateway</string>
+    <string name="connect_gateway">Connect</string>
+    <string name="reconnect_gateway">Reconnect</string>
+    <string name="stop_gateway">Stop gateway</string>
+    <string name="workspace_approved">Workspace ready: %1$s</string>
+    <string name="workspace_denied">Workspace access denied. No workspace was created.</string>
+    <string name="workspace_key_required">Enter a workspace key.</string>
+    <string name="workspace_unavailable">Porthole workspace service is unavailable.</string>
+    <string name="approval_unavailable">Porthole did not grant access. Request the workspace again.</string>
+    <string name="workspace_command_unavailable">Workspace command could not be run.</string>
+    <string name="workspace_command_refused">Workspace command refused: %1$s</string>
+    <string name="workspace_connection_unavailable">Workspace connection unavailable or nothing is listening on port 8787.</string>
+    <string name="workspace_stop_unavailable">Workspace command could not be stopped.</string>
+    <string name="workspace_no_command">No running or saved gateway command to reconnect to or stop.</string>
+    <string name="reconnected">Reconnected: %1$s</string>
+    <string name="reconnect_pending">Gateway is saved as keep-running and will be restarted by Porthole.</string>
+    <string name="gateway_stopped">Stop requested. The gateway will not restart (state: %1$s).</string>
+    <string name="grant_lost">Workspace access is not granted. Request the workspace again and approve access in Porthole.</string>
+    <string name="activation_guidance">Porthole needs notification permission and permission to run in the background. Allow both in Porthole or Android settings, then retry.</string>
+    <string name="foreground_required">Keep the example in the foreground while Porthole opens its approval or activation screen.</string>
+</resources>
