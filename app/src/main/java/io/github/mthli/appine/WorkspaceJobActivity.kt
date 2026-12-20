@@ -160,7 +160,7 @@ private fun JobsContent(
                 items(rows, key = { it.jobId }) { row ->
                     JobCard(
                         row = row,
-                        onStop = { onStop(row.jobId) },
+                        onStop = { onStop(row.keepId ?: row.jobId) },
                     )
                 }
             }
@@ -418,7 +418,11 @@ private fun JobActions(
 }
 
 private fun jobStateLabel(row: WorkspaceJobs.Row): String =
-    jobStateText(row) + if (row.keepRunning && row.status.state.terminal) " · restarting soon" else ""
+    when {
+        row.pending -> "Pending restart"
+        row.keepRunning && row.status.state.terminal -> "${jobStateText(row)} · restarting soon"
+        else -> jobStateText(row)
+    }
 
 private fun jobStateText(row: WorkspaceJobs.Row): String =
     when (row.status.state) {

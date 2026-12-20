@@ -80,6 +80,10 @@ internal class WorkspaceJobs private constructor(
         val output: String,
         val keepRunning: Boolean,
         val owner: AppOwner? = null,
+        /** A saved keep-running command with no run in the current history yet. */
+        val pending: Boolean = false,
+        /** Stable keep-running command id; Stop must use it because a restart changes [jobId]. */
+        val keepId: String? = null,
     )
 
     data class Located(
@@ -101,10 +105,14 @@ internal class WorkspaceJobs private constructor(
         val command: List<String>,
         val cwd: String,
         val admittedAt: Long,
-        /** The keep-running command this run belongs to; cleared once a later run takes over or it is stopped. */
-        var keepId: String? = null,
+        keepId: String? = null,
         val owner: AppOwner? = null,
     ) : JobProgress() {
+        /** The keep-running command this run was admitted for; kept after a restart takes over. */
+        val savedKeepId: String? = keepId
+
+        /** The keep-running command this run currently belongs to; cleared once a later run takes over or it is stopped. */
+        var keepId: String? = keepId
         val startedAt = SystemClock.elapsedRealtime()
         var argv: Array<String>? = null
         val output = WorkspaceJobTail(HOST_TAIL)
@@ -941,18 +949,39 @@ internal class WorkspaceJobs private constructor(
     val ports = Ports()
 
     @Synchronized
-    fun list(): List<Row> =
-        jobs.values
-            .map {
-                Row(
-                    it.id,
-                    it.name,
-                    it.status,
-                    tail(it),
-                    it.keepId != null,
-                    it.owner,
-                )
-            }.asReversed()
+    fun list(): List<Row> {
+        val linked = jobs.values.mapNotNullTo(mutableSetOf()) { it.keepId }
+        val pending =
+            keepRunning
+                .all()
+                .filter { it.id !in linked }
+                .map {
+                    Row(
+                        jobId = it.id,
+                        workspaceName = it.workspaceId,
+                        status = Status(State.INTERRUPTED),
+                        output = "",
+                        keepRunning = true,
+                        owner = it.owner,
+                        pending = true,
+                        keepId = it.id,
+                    )
+                }
+        val history =
+            jobs.values
+                .map {
+                    Row(
+                        it.id,
+                        it.name,
+                        it.status,
+                        tail(it),
+                        it.keepId != null,
+                        it.owner,
+                        keepId = it.keepId,
+                    )
+                }.asReversed()
+        return pending + history
+    }
 
     /** App-owner access to commands and workspace revocation. */
     inner class AppCommands {
@@ -1036,17 +1065,17 @@ internal class WorkspaceJobs private constructor(
             synchronized(this@WorkspaceJobs) {
                 val job = ownedJobLocked(owner, id)
                 if (job != null) {
-                    job.keepId?.let {
-                        keepRunning.remove(it)
-                        pendingRestarts.remove(it)
+                    job.keepId?.let { keepId ->
+                        if (keepRunning.get(keepId)?.owner == owner || keepRunning.get(keepId) == null) {
+                            cancelSavedLocked { it.id == keepId }
+                        }
                     }
                     job.keepId = null
                     job.requestStop()
                     job.status.state
                 } else {
                     val saved = keepRunning.get(id)?.takeIf { it.owner == owner } ?: return null
-                    keepRunning.remove(saved.id)
-                    pendingRestarts.remove(saved.id)
+                    cancelSavedLocked { it.id == saved.id }
                     State.STOPPED
                 }
             }
@@ -1082,13 +1111,7 @@ internal class WorkspaceJobs private constructor(
         ): Revocation? {
             val revocation =
                 synchronized(this@WorkspaceJobs) {
-                    keepRunning
-                        .all()
-                        .filter { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
-                        .forEach {
-                            keepRunning.remove(it.id)
-                            pendingRestarts.remove(it.id)
-                        }
+                    cancelSavedLocked { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
                     val owned =
                         jobs.values.filter { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
                     owned.forEach { it.keepId = null }
@@ -1150,14 +1173,46 @@ internal class WorkspaceJobs private constructor(
 
     @Synchronized
     fun stopFromHost(jobId: String) {
-        val job = jobs[jobId] ?: return
-        // Stopping is the only thing that ends keep running; clear it before the run can end and restart.
-        job.keepId?.let {
+        val job = jobs[jobId]
+        if (job != null) {
+            // A persistent row may display an older run of a command that has already restarted;
+            // the saved id keeps Stop aimed at the command rather than the obsolete run.
+            val keepId = job.keepId ?: job.savedKeepId
+            if (keepId != null) {
+                cancelSavedLocked { it.id == keepId }
+                jobs.values.filter { it.keepId == keepId }.forEach {
+                    it.keepId = null
+                    it.requestStop()
+                }
+            }
+            job.keepId = null
+            job.requestStop()
+            return
+        }
+        if (keepRunning.get(jobId) != null || jobs.values.any { it.keepId == jobId }) {
+            cancelSavedLocked { it.id == jobId }
+            jobs.values.filter { it.keepId == jobId }.forEach {
+                it.keepId = null
+                it.requestStop()
+            }
+            return
+        }
+        // A pending saved command has no run yet; its stable id is the row id.
+        cancelSavedLocked { it.id == jobId }
+    }
+
+    /** Clears matching saved intent and pending retries, and stops runs that belong to them. */
+    private fun cancelSavedLocked(predicate: (KeepRunningCommand) -> Boolean) {
+        val ids = keepRunning.all().filter(predicate).mapTo(mutableSetOf()) { it.id }
+        if (ids.isEmpty()) return
+        ids.forEach {
             keepRunning.remove(it)
             pendingRestarts.remove(it)
         }
-        job.keepId = null
-        job.requestStop()
+        jobs.values.filter { it.keepId in ids }.forEach {
+            it.keepId = null
+            it.requestStop()
+        }
     }
 
     @Synchronized

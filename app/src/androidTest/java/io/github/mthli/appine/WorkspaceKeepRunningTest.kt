@@ -2,6 +2,7 @@ package io.github.mthli.appine
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -288,7 +289,9 @@ class WorkspaceKeepRunningTest {
             WorkspaceJobs.StartCode.STALE,
             jobs.start(name, workspaces.existing(name), command.argv, command.cwd, command, restart = true).code,
         )
-        assertTrue(jobs.list().none { it.workspaceName == name })
+        val rows = jobs.list().filter { it.workspaceName == name }
+        assertTrue(rows.any { it.jobId == command.id && it.pending && it.keepRunning })
+        assertTrue(rows.none { !it.pending })
         assertEquals(command.id, KeepRunningStore(context).get(command.id)?.id)
     }
 
@@ -406,6 +409,62 @@ class WorkspaceKeepRunningTest {
         SystemClock.sleep(3_000)
         assertEquals(1, runs())
         assertTrue(KeepRunningStore(context).all().none { it.workspaceId == name })
+    }
+
+    @Test
+    fun stopOfThePreviouslyDisplayedRunIdStopsTheRestartedKeepRunningCommand() {
+        assertTrue(runBlocking { jobs.appCommands.activateForeground() })
+        val command =
+            listOf(
+                "/bin/sh",
+                "-c",
+                "if [ ! -f /workspace/ran ]; then touch /workspace/ran; echo marker; exit 0; fi; " +
+                    "echo marker; exec sleep 1000",
+            )
+        val keep = KeepRunningCommand("keep-${UUID.randomUUID().toString().take(8)}", name, command, "")
+        val first = jobs.start(name, workspaces.existing(name), command, "", keep)
+        assertEquals(WorkspaceJobs.StartCode.ACCEPTED, first.code)
+        await("first run displayed") {
+            jobs.list().any { it.jobId == first.jobId && "marker" in it.output }
+        }
+        val displayed = jobs.list().first { it.jobId == first.jobId }
+        assertTrue(displayed.keepRunning)
+        assertEquals(keep.id, displayed.keepId)
+
+        // The first run exits; its saved command is restarted as a replacement run.
+        await("replacement run") {
+            jobs.list().any {
+                it.workspaceName == name &&
+                    it.jobId != first.jobId &&
+                    it.status.state == WorkspaceJobs.State.RUNNING
+            }
+        }
+        // Stop still targets the run id the user saw before the restart was admitted.
+        jobs.stopFromHost(displayed.jobId)
+        assertNull(KeepRunningStore(context).get(keep.id))
+        await("replacement stopped") {
+            jobs.list().none { it.workspaceName == name && !it.status.state.terminal }
+        }
+        val rowsBefore =
+            jobs
+                .list()
+                .filter { it.workspaceName == name }
+                .map { it.jobId }
+                .toSet()
+        context.stopService(Intent(context, WorkspaceJobService::class.java))
+        await("service stopped") { !jobs.isActive }
+        assertTrue(runBlocking { jobs.appCommands.activateForeground() })
+        jobs.restarts.resume()
+        SystemClock.sleep(2_000)
+        assertEquals(
+            rowsBefore,
+            jobs
+                .list()
+                .filter { it.workspaceName == name }
+                .map { it.jobId }
+                .toSet(),
+        )
+        assertNull(KeepRunningStore(context).get(keep.id))
     }
 
     private fun start(command: String) {
