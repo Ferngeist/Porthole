@@ -36,7 +36,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,7 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private const val REFRESH_INTERVAL_MS = 300L
 private const val DISPLAY_JOB_ID_LENGTH = 8
@@ -89,21 +86,9 @@ internal fun WorkspaceJobsScreen(
 ) {
     val context = LocalContext.current
     val jobs = remember(context) { WorkspaceJobs.get(context) }
-    val scope = rememberCoroutineScope()
     var rows by remember { mutableStateOf(jobs.list()) }
-    var blockedJobId by remember { mutableStateOf<String?>(null) }
-    var notice by remember { mutableStateOf<String?>(null) }
     var exempt by remember { mutableStateOf(ignoresBatteryOptimizations(context)) }
     var resumed by remember { mutableStateOf(false) }
-
-    fun runAgain(jobId: String) {
-        scope.launch {
-            val code = jobs.runAgain(jobId).code
-            blockedJobId = jobId.takeIf { code == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED }
-            notice = if (blockedJobId == null) startMessage(code) else null
-            rows = jobs.list()
-        }
-    }
 
     LifecycleResumeEffect(Unit) {
         resumed = true
@@ -125,15 +110,12 @@ internal fun WorkspaceJobsScreen(
         bottomBar = bottomBar,
     ) { padding ->
         JobsContent(
-            notice = notice,
-            blockedJobId = blockedJobId,
             exempt = exempt,
             rows = rows,
             onStop = { jobId ->
                 jobs.stopFromHost(jobId)
                 rows = jobs.list()
             },
-            onRunAgain = ::runAgain,
             onAllowBackground = { requestBackgroundExemption(context) },
             onOpenAppSettings = { context.startActivity(appSettings(context)) },
             modifier = Modifier.padding(padding),
@@ -143,12 +125,9 @@ internal fun WorkspaceJobsScreen(
 
 @Composable
 private fun JobsContent(
-    notice: String?,
-    blockedJobId: String?,
     exempt: Boolean,
     rows: List<WorkspaceJobs.Row>,
     onStop: (String) -> Unit,
-    onRunAgain: (String) -> Unit,
     onAllowBackground: () -> Unit,
     onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -162,20 +141,6 @@ private fun JobsContent(
             contentPadding = PaddingValues(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            notice?.let { message ->
-                item("notice") {
-                    Text(
-                        message,
-                        modifier =
-                            Modifier
-                                .testTag("jobs-notice")
-                                .semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
             if (!exempt) {
                 item("background") {
                     BackgroundRestrictedCard(onAllow = onAllowBackground, onOpenAppSettings = onOpenAppSettings)
@@ -195,9 +160,7 @@ private fun JobsContent(
                 items(rows, key = { it.jobId }) { row ->
                     JobCard(
                         row = row,
-                        notificationsRequired = row.jobId == blockedJobId,
                         onStop = { onStop(row.jobId) },
-                        onRunAgain = { onRunAgain(row.jobId) },
                     )
                 }
             }
@@ -373,9 +336,7 @@ private fun EmptyJobsCard() {
 @Composable
 private fun JobCard(
     row: WorkspaceJobs.Row,
-    notificationsRequired: Boolean,
     onStop: () -> Unit,
-    onRunAgain: () -> Unit,
 ) {
     val state = row.status.state
     Surface(
@@ -388,7 +349,7 @@ private fun JobCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "${row.workspaceName}${row.owner?.let { " · ${it.packageName}" }.orEmpty()} · " +
+                "${row.workspaceName} · ${row.owner?.packageName ?: "User"} · " +
                     row.jobId.take(DISPLAY_JOB_ID_LENGTH),
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
@@ -427,7 +388,7 @@ private fun JobCard(
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                 )
             }
-            JobActions(row, notificationsRequired, onStop, onRunAgain)
+            JobActions(row, onStop)
         }
     }
 }
@@ -435,9 +396,7 @@ private fun JobCard(
 @Composable
 private fun JobActions(
     row: WorkspaceJobs.Row,
-    notificationsRequired: Boolean,
     onStop: () -> Unit,
-    onRunAgain: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val state = row.status.state
@@ -453,13 +412,6 @@ private fun JobActions(
                         },
             ) {
                 Text(if (state.terminal) "Stop restarting" else "Stop job")
-            }
-        }
-        if (notificationsRequired) {
-            JobNotificationGuidance(onPermissionGrant = onRunAgain)
-        } else if (row.canRunAgain) {
-            OutlinedButton(onClick = onRunAgain, modifier = Modifier.testTag("job-${row.jobId}-again")) {
-                Text("Run again")
             }
         }
     }

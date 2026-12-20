@@ -28,11 +28,11 @@ internal data class WorkspaceUi(
     val name: String,
     val owner: AppWorkspaces.OwnerInfo? = null,
     val command: String = "",
-    val keepRunning: Boolean = false,
     /** Whether the workspace may reach the internet through Porthole. */
     val network: Boolean = false,
     val runMessage: String? = null,
-    val jobNotificationsRequired: Boolean = false,
+    /** A start refusal that needs an explicit user action before the same command retries once. */
+    val blockedRun: WorkspaceJobs.StartCode? = null,
 )
 
 internal class PortholeViewModel(
@@ -45,6 +45,7 @@ internal class PortholeViewModel(
     val state: StateFlow<PortholeUiState> = _state.asStateFlow()
 
     private var loadingNames = false
+    private var submittingRun = false
 
     init {
         _state.value.workspace?.name?.let { name ->
@@ -162,14 +163,9 @@ internal class PortholeViewModel(
         saved[KEY_COMMAND + current.name] = command
         _state.update {
             it.updateWorkspace(current.name) { workspace ->
-                workspace.copy(command = command, runMessage = null, jobNotificationsRequired = false)
+                workspace.copy(command = command, runMessage = null, blockedRun = null)
             }
         }
-    }
-
-    fun onKeepRunningChange(keepRunning: Boolean) {
-        val current = _state.value.workspace ?: return
-        _state.update { it.updateWorkspace(current.name) { workspace -> workspace.copy(keepRunning = keepRunning) } }
     }
 
     /** Turning network off also ends the workspace's open host sockets; the saved switch refuses new ones. */
@@ -203,29 +199,57 @@ internal class PortholeViewModel(
         }
     }
 
-    /** Starts the command as `sh -c` in the workspace home; output and stop live on the Jobs tab. */
+    /** Starts a one-shot diagnostic as the user; output and stop live on the Jobs tab. */
     fun runCommand() {
         val current = _state.value.workspace ?: return
-        val command = current.command
-        val keepRunning = current.keepRunning
-        if (command.isBlank()) return
+        if (current.blockedRun != null || current.command.isBlank()) return
+        startDiagnostic(current.name, current.command)
+    }
+
+    /** Retries the pending diagnostic once after the user resolves a start restriction. */
+    fun retryBlockedRun() {
+        val current = _state.value.workspace ?: return
+        if (current.blockedRun == null) return
         val name = current.name
+        val command = current.command
+        _state.update { state ->
+            state.updateWorkspace(name) { workspace -> workspace.copy(blockedRun = null, runMessage = null) }
+        }
+        if (command.isNotBlank()) startDiagnostic(name, command)
+    }
+
+    private fun startDiagnostic(
+        name: String,
+        command: String,
+    ) {
+        if (submittingRun) return
+        submittingRun = true
         viewModelScope.launch {
-            val store = withContext(workspaceDispatcher) { runCatching { workspace.existing(name) } }
-            val code =
-                store.getOrNull()?.let { directory ->
-                    WorkspaceJobs
-                        .get(getApplication())
-                        .startFromHost(name, directory, listOf("/bin/sh", "-c", command), "", keepRunning)
-                        .code
+            try {
+                val store = withContext(workspaceDispatcher) { runCatching { workspace.existing(name) } }
+                val start =
+                    store.getOrNull()?.let { directory ->
+                        WorkspaceJobs
+                            .get(getApplication())
+                            .startFromHost(name, directory, listOf("/bin/sh", "-c", command), "")
+                    }
+                val code = start?.code
+                val blocked = code?.takeIf { it == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED }
+                _state.update {
+                    it.updateWorkspace(name) { workspace ->
+                        workspace.copy(
+                            runMessage =
+                                if (blocked != null) {
+                                    null
+                                } else {
+                                    code?.let(::startMessage) ?: store.exceptionOrNull()?.let(::message)
+                                },
+                            blockedRun = blocked,
+                        )
+                    }
                 }
-            _state.update {
-                it.updateWorkspace(name) { workspace ->
-                    workspace.copy(
-                        runMessage = code?.let(::startMessage) ?: store.exceptionOrNull()?.let(::message),
-                        jobNotificationsRequired = code == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED,
-                    )
-                }
+            } finally {
+                submittingRun = false
             }
         }
     }

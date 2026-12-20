@@ -97,9 +97,9 @@ internal fun PortholeApp(
                     workspace = workspace,
                     onClose = viewModel::closeWorkspace,
                     onCommandChange = viewModel::onCommandChange,
-                    onKeepRunningChange = viewModel::onKeepRunningChange,
                     onNetworkChange = viewModel::onNetworkChange,
                     onRun = viewModel::runCommand,
+                    onRetryBlockedRun = viewModel::retryBlockedRun,
                     onDetach = viewModel::detachWorkspace,
                 )
             } else {

@@ -42,9 +42,9 @@ internal fun WorkspaceEditor(
     workspace: WorkspaceUi,
     onClose: () -> Unit,
     onCommandChange: (String) -> Unit,
-    onKeepRunningChange: (Boolean) -> Unit,
     onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
+    onRetryBlockedRun: () -> Unit,
     onDetach: () -> Unit,
 ) {
     BackHandler(enabled = true, onBack = onClose)
@@ -78,12 +78,12 @@ internal fun WorkspaceEditor(
     ) { padding ->
         ScreenColumn(padding) {
             workspace.owner?.let { OwnerCard(it, onDetach) }
-            RunCard(
+            NetworkCard(workspace, onNetworkChange)
+            AdvancedCard(
                 workspace = workspace,
                 onCommandChange = onCommandChange,
-                onKeepRunningChange = onKeepRunningChange,
-                onNetworkChange = onNetworkChange,
                 onRun = onRun,
+                onRetryBlockedRun = onRetryBlockedRun,
             )
         }
     }
@@ -124,57 +124,86 @@ private fun OwnerCard(
 }
 
 @Composable
-private fun RunCard(
+private fun NetworkCard(
+    workspace: WorkspaceUi,
+    onNetworkChange: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Network", style = MaterialTheme.typography.titleMedium)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Switch(
+                    checked = workspace.network,
+                    onCheckedChange = onNetworkChange,
+                    modifier = Modifier.testTag("network"),
+                )
+                Text("Let commands reach the internet. Turning it off ends open connections")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvancedCard(
     workspace: WorkspaceUi,
     onCommandChange: (String) -> Unit,
-    onKeepRunningChange: (Boolean) -> Unit,
-    onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
+    onRetryBlockedRun: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Run a command", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(
-            value = workspace.command,
-            onValueChange = onCommandChange,
-            modifier = Modifier.fillMaxWidth().testTag("run-command"),
-            label = { Text("Shell command") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { onRun() }),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Switch(
-                checked = workspace.keepRunning,
-                onCheckedChange = onKeepRunningChange,
-                modifier = Modifier.testTag("keep-running"),
-            )
-            Text("Keep running: start it again when it ends, and after a reboot")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Switch(
-                checked = workspace.network,
-                onCheckedChange = onNetworkChange,
-                modifier = Modifier.testTag("network"),
-            )
-            Text("Network: let commands reach the internet. Turning it off ends open connections")
-        }
-        Button(
-            onClick = onRun,
-            enabled = workspace.command.isNotBlank(),
-            modifier = Modifier.testTag("run-button"),
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Run")
-        }
-        if (workspace.jobNotificationsRequired) {
-            JobNotificationGuidance(onPermissionGrant = onRun)
-        } else {
-            workspace.runMessage?.let { message ->
-                Text(
-                    message,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Text("Advanced", style = MaterialTheme.typography.titleMedium)
+            Text("Run command", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Runs once as you and never restarts automatically. Commands can change files and disrupt " +
+                    "the owning app.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = workspace.command,
+                onValueChange = onCommandChange,
+                modifier = Modifier.fillMaxWidth().testTag("run-command"),
+                label = { Text("Shell command") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { onRun() }),
+            )
+            Button(
+                onClick = onRun,
+                enabled = workspace.command.isNotBlank() && workspace.blockedRun == null,
+                modifier = Modifier.testTag("run-button"),
+            ) {
+                Text("Run")
+            }
+            if (workspace.blockedRun == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED) {
+                JobNotificationGuidance(onPermissionGrant = onRetryBlockedRun)
+            } else {
+                workspace.runMessage?.let { message ->
+                    Text(
+                        message,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

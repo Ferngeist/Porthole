@@ -409,18 +409,11 @@ class WorkspaceKeepRunningTest {
     }
 
     private fun start(command: String) {
-        val code =
-            runBlocking {
-                jobs
-                    .startFromHost(
-                        name,
-                        workspaces.existing(name),
-                        listOf("/bin/sh", "-c", command),
-                        "",
-                        keepRunning = true,
-                    ).code
-            }
-        assertEquals(WorkspaceJobs.StartCode.ACCEPTED, code)
+        assertTrue(runBlocking { jobs.appCommands.activateForeground() })
+        val argv = listOf("/bin/sh", "-c", command)
+        val keep = KeepRunningCommand(UUID.randomUUID().toString(), name, argv, "")
+        val start = jobs.start(name, workspaces.existing(name), argv, "", keep)
+        assertEquals(WorkspaceJobs.StartCode.ACCEPTED, start.code)
     }
 
     private fun runs() = jobs.list().count { it.workspaceName == name }

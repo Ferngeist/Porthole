@@ -78,7 +78,6 @@ internal class WorkspaceJobs private constructor(
         val workspaceName: String,
         val status: Status,
         val output: String,
-        val canRunAgain: Boolean,
         val keepRunning: Boolean,
         val owner: AppOwner? = null,
     )
@@ -637,35 +636,26 @@ internal class WorkspaceJobs private constructor(
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    /** The visible host can bring up the service and wait for its foreground notification. */
+    /** The visible host starts a one-shot user diagnostic and brings up the foreground service when needed. */
     suspend fun startFromHost(
         workspaceId: String,
         store: File,
         argv: List<String>,
         cwd: String,
-        keepRunning: Boolean = false,
     ): Start {
-        val blocked =
-            when {
-                !WorkspaceJobService.notificationsEnabled(context) -> StartCode.NOTIFICATIONS_REQUIRED
-                // Restarts begin while Porthole is in the background, which only an exempt app may do.
-                keepRunning && !ignoresBatteryOptimizations(context) -> StartCode.BATTERY_EXEMPTION_REQUIRED
-                else -> null
-            }
-        if (blocked != null) return Start(blocked)
-        val keep = if (keepRunning) KeepRunningCommand(UUID.randomUUID().toString(), workspaceId, argv, cwd) else null
-        val initial = withContext(Dispatchers.IO) { start(workspaceId, store, argv, cwd, keep) }
+        if (!WorkspaceJobService.notificationsEnabled(context)) return Start(StartCode.NOTIFICATIONS_REQUIRED)
+        val initial = withContext(Dispatchers.IO) { start(workspaceId, store, argv, cwd) }
         if (initial.code != StartCode.ACTIVATION_REQUIRED) return initial
         if (!WorkspaceJobService.requestForeground(context, foreground)) {
             val code =
                 if (WorkspaceJobService.notificationsEnabled(context)) {
-                    StartCode.SERVICE_UNAVAILABLE
+                    StartCode.ACTIVATION_REQUIRED
                 } else {
                     StartCode.NOTIFICATIONS_REQUIRED
                 }
             return Start(code)
         }
-        val result = withContext(Dispatchers.IO) { start(workspaceId, store, argv, cwd, keep) }
+        val result = withContext(Dispatchers.IO) { start(workspaceId, store, argv, cwd) }
         return if (result.code == StartCode.ACTIVATION_REQUIRED) Start(StartCode.SERVICE_UNAVAILABLE) else result
     }
 
@@ -959,7 +949,6 @@ internal class WorkspaceJobs private constructor(
                     it.name,
                     it.status,
                     tail(it),
-                    it.status.state.terminal && it.command.isNotEmpty(),
                     it.keepId != null,
                     it.owner,
                 )
@@ -1151,20 +1140,6 @@ internal class WorkspaceJobs private constructor(
     }
 
     internal val appCommands = AppCommands()
-
-    /** Starts a finished or interrupted job's command again in the same workspace and directory. */
-    suspend fun runAgain(jobId: String): Start {
-        val job =
-            synchronized(this) { jobs[jobId]?.takeIf { it.status.state.terminal } }
-                ?: return Start(StartCode.INVALID_ARGUMENT)
-        val store =
-            try {
-                withContext(Dispatchers.IO) { LocalWorkspace(context).existing(job.workspaceId) }
-            } catch (_: IllegalStateException) {
-                return Start(StartCode.FAILED)
-            }
-        return startFromHost(job.workspaceId, store, job.command, job.cwd)
-    }
 
     /** The last [SHOWN_TAIL] retained bytes; a split UTF-8 sequence at the start decodes as U+FFFD. */
     private fun tail(job: Job): String =
