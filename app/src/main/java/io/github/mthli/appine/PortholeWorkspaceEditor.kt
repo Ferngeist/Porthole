@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,18 +16,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,10 +34,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -60,24 +50,14 @@ import androidx.compose.ui.unit.dp
 internal fun WorkspaceEditor(
     workspace: WorkspaceUi,
     onClose: () -> Unit,
-    onSave: () -> Unit,
     onCheck: () -> Unit,
-    onDraftChange: (String) -> Unit,
     onCommandChange: (String) -> Unit,
     onKeepRunningChange: (Boolean) -> Unit,
     onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
     onDetach: () -> Unit,
 ) {
-    var showDiscardDialog by rememberSaveable(workspace.name) { mutableStateOf(false) }
-    val requestClose = {
-        when {
-            workspace.saving -> Unit
-            workspace.dirty -> showDiscardDialog = true
-            else -> onClose()
-        }
-    }
-    BackHandler(enabled = true, onBack = requestClose)
+    BackHandler(enabled = true, onBack = onClose)
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -92,7 +72,7 @@ internal fun WorkspaceEditor(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = requestClose, enabled = !workspace.saving) {
+                    IconButton(onClick = onClose) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to workspaces",
@@ -103,13 +83,6 @@ internal fun WorkspaceEditor(
                     TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
-            )
-        },
-        bottomBar = {
-            SaveBar(
-                workspace = workspace,
-                onSave = onSave,
-                modifier = Modifier.navigationBarsPadding(),
             )
         },
     ) { padding ->
@@ -126,40 +99,7 @@ internal fun WorkspaceEditor(
                 onNetworkChange = onNetworkChange,
                 onRun = onRun,
             )
-            NoteEditor(
-                workspace = workspace,
-                onDraftChange = onDraftChange,
-            )
         }
-    }
-
-    if (showDiscardDialog) {
-        AlertDialog(
-            onDismissRequest = { showDiscardDialog = false },
-            title = { Text("Discard this draft?") },
-            text = {
-                Text("Your workspace and last saved note stay.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDiscardDialog = false
-                        onClose()
-                    },
-                    colors =
-                        ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
-                ) {
-                    Text("Discard")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
-                    Text("Keep editing")
-                }
-            },
-        )
     }
 }
 
@@ -346,149 +286,4 @@ private fun RunCard(
             }
         }
     }
-}
-
-@Composable
-private fun NoteEditor(
-    workspace: WorkspaceUi,
-    onDraftChange: (String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("Workspace note", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            if (workspace.dirty) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.Edit,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        "Unsaved",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-            }
-        }
-        Text(
-            "Saved with this workspace, not in shared phone storage.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = workspace.draftNote,
-            onValueChange = onDraftChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Note") },
-            minLines = 8,
-            maxLines = 16,
-            isError = workspace.overNoteLimit || workspace.saveError != null,
-            supportingText = {
-                val counter =
-                    if (workspace.overNoteLimit) {
-                        "${workspace.noteBytes} / ${LocalWorkspace.MAX_NOTE_BYTES} bytes — " +
-                            "remove ${workspace.noteBytes - LocalWorkspace.MAX_NOTE_BYTES} to save."
-                    } else {
-                        "${workspace.noteBytes} / ${LocalWorkspace.MAX_NOTE_BYTES} bytes"
-                    }
-                Text(
-                    counter,
-                    color =
-                        if (workspace.overNoteLimit) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-        )
-        val saveError = workspace.saveError
-        if (saveError != null) {
-            ErrorPanel(
-                title = "Couldn't save the note",
-                message = saveError,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SaveBar(
-    workspace: WorkspaceUi,
-    onSave: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 3.dp,
-    ) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                SaveStatus(workspace)
-                if (workspace.canSave) {
-                    Text(
-                        "Not kept until you save.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Button(
-                onClick = onSave,
-                enabled = workspace.canSave,
-            ) {
-                if (workspace.saving) {
-                    LoadingIndicator(modifier = Modifier.size(18.dp))
-                } else {
-                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(if (workspace.saving) "Saving" else "Save")
-            }
-        }
-    }
-}
-
-private val WorkspaceUi.canSave: Boolean
-    get() = dirty && !saving && !overNoteLimit
-
-@Composable
-private fun SaveStatus(workspace: WorkspaceUi) {
-    val status =
-        when {
-            workspace.saving -> "Saving…"
-            workspace.saveError != null -> "Not saved"
-            workspace.overNoteLimit -> "Note too long"
-            workspace.dirty -> "Unsaved changes"
-            else -> "All changes saved"
-        }
-    Text(
-        status,
-        style = MaterialTheme.typography.labelLarge,
-        color =
-            when {
-                workspace.saveError != null || workspace.overNoteLimit -> MaterialTheme.colorScheme.error
-                workspace.dirty || workspace.saving -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    )
 }

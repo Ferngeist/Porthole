@@ -13,8 +13,6 @@ private const val FIXED_POLL_MS = 20L
 private const val MAX_PORT = 65_535
 private const val FIXED_ID_PREFIX = "fixed-"
 private const val DIAGNOSE_SCRIPT = "test -s /etc/alpine-release && cat /etc/alpine-release && uname -m"
-private const val COMMIT_SCRIPT =
-    "mv -fT -- ${LocalWorkspace.STAGED_NOTE} ${LocalWorkspace.NOTE} && sync -f /root"
 private const val KEY_OFFSET = "offset"
 private const val KEY_STATE = "state"
 private const val KEY_MEMORY_LIMIT = "memoryLimit"
@@ -107,11 +105,6 @@ internal class MachineCommands(
                 errno == OsConstants.ENOENT
         check(denied) { "Alpine worker did not confirm private storage denial (errno $errno)" }
         return Machine.Diagnostic(output, errno)
-    }
-
-    fun commitNote() {
-        session.openJobsIfNeeded(0)
-        runFixed(COMMIT_SCRIPT)
     }
 
     private fun spawn(

@@ -38,8 +38,8 @@ class WorkspaceBrokerStallTest {
         val name = "stall-" + UUID.randomUUID().toString().take(8)
         val note = "host lane cancellation keeps saved bytes\n"
         check(workspace.create(name))
-        workspace.save(name, note)
         val store = workspace.existing(name)
+        NativeStore.writeFile(store.path, NOTE_PATH, note.toByteArray(), 384, true)
         var fixture: Fixture? = null
         var broker: WorkspaceNative.Broker? = null
         var holder: Thread? = null
@@ -76,6 +76,11 @@ class WorkspaceBrokerStallTest {
             val busyDelay = SystemClock.elapsedRealtime() - busyStart
             assertTrue("busy admission waited $busyDelay ms", busyDelay < 1_000)
 
+            val openStart = SystemClock.elapsedRealtime()
+            workspace.open(name)
+            val openDelay = SystemClock.elapsedRealtime() - openStart
+            assertTrue("opening workspace waited $openDelay ms on the stalled lane", openDelay < 1_000)
+
             assertTrue("fixture exceeded the native host-file fallback", finished.count > 0)
 
             val revokeStart = SystemClock.elapsedRealtime()
@@ -98,7 +103,7 @@ class WorkspaceBrokerStallTest {
             assertFalse(bound.remote.isBinderAlive)
             storage.join()
             storage.checkFailure()
-            assertEquals(note, workspace.open(name))
+            assertEquals(note, NativeStore.readFile(store.path, NOTE_PATH)?.toString(Charsets.UTF_8))
             assertTrue(workspace.checkAlpine(name).isNotBlank())
         } finally {
             broker?.revoke()
@@ -112,6 +117,10 @@ class WorkspaceBrokerStallTest {
             Machines.assertIdle(store)
             check(store.deleteRecursively())
         }
+    }
+
+    private companion object {
+        const val NOTE_PATH = "/root/workspace-note.txt"
     }
 
     /** A real isolated AppineWorkerService connection with no workspace machine started. */

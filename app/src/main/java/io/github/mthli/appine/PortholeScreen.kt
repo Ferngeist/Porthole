@@ -117,9 +117,7 @@ internal fun PortholeApp(
                 WorkspaceEditor(
                     workspace = workspace,
                     onClose = viewModel::closeWorkspace,
-                    onSave = viewModel::save,
                     onCheck = viewModel::checkAlpine,
-                    onDraftChange = viewModel::onDraftChange,
                     onCommandChange = viewModel::onCommandChange,
                     onKeepRunningChange = viewModel::onKeepRunningChange,
                     onNetworkChange = viewModel::onNetworkChange,
@@ -403,7 +401,7 @@ private fun WorkspaceList(
             state.names.isEmpty() ->
                 EmptyCard(
                     title = "No workspaces yet",
-                    message = "Create one to keep a separate Alpine environment and note.",
+                    message = "Create one to keep a separate Alpine environment.",
                 )
             else ->
                 Surface(

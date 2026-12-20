@@ -68,17 +68,13 @@ class LocalWorkspaceTest {
         var old: Machine? = null
         var fresh: Machine? = null
         try {
-            val workspace = LocalWorkspace(context)
-            assertTrue(workspace.create(name))
-            workspace.save(name, "before")
+            assertTrue(LocalWorkspace(context).create(name))
             old = Machines.acquire(context, store)
             old.openJobsIfNeeded(0)
             val oldReport = old.commands.diagnose()
             assertTrue(oldReport.output.isNotBlank())
             Machines.fence(old)
             assertStoreBusy(context, store)
-            assertThrows(IllegalStateException::class.java) { workspace.save(name, "during") }
-            assertEquals("before", workspace.open(name))
             old.close()
             assertTrue(old.isClosed)
             fresh = Machines.acquire(context, store)
@@ -1003,7 +999,7 @@ class LocalWorkspaceTest {
     }
 
     @Test
-    fun createsReopensAndKeepsWorkspaceNotesSeparate() {
+    fun createsReopensAndLeavesSavedWorkspaceNotesUntouched() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefix = "test-${UUID.randomUUID().toString().take(12)}"
         val first = "$prefix-first"
@@ -1017,15 +1013,18 @@ class LocalWorkspaceTest {
         try {
             fixture.writeText("Porthole host-only test fixture")
             assertThrows(IllegalArgumentException::class.java) { workspace.open("../$first") }
-            assertEquals("", workspace.open(first))
-            workspace.save(first, "First workspace: café ☕\n")
-            assertEquals("", workspace.open(second))
-            workspace.save(second, "Second workspace")
-            assertThrows(IllegalArgumentException::class.java) { workspace.save(first, "é".repeat(2049)) }
+            workspace.open(first)
+            val firstNote = "First workspace: café ☕\n".toByteArray()
+            NativeStore.writeFile(firstStore.path, NOTE_PATH, firstNote, 384, true)
+            workspace.open(second)
+            val secondNote = "Second workspace".toByteArray()
+            NativeStore.writeFile(secondStore.path, NOTE_PATH, secondNote, 384, true)
             val reopened = LocalWorkspace(context)
             assertTrue(reopened.names().containsAll(listOf(first, second)))
-            assertEquals("First workspace: café ☕\n", reopened.open(first))
-            assertEquals("Second workspace", reopened.open(second))
+            reopened.open(first)
+            reopened.open(second)
+            assertEquals(firstNote.toList(), NativeStore.readFile(firstStore.path, NOTE_PATH)?.toList())
+            assertEquals(secondNote.toList(), NativeStore.readFile(secondStore.path, NOTE_PATH)?.toList())
 
             val denied = setOf(OsConstants.EACCES, OsConstants.EPERM, OsConstants.ENOENT)
             NativeStore.writeFile(firstStore.path, "/etc/alpine-release", "3.22.101\n".toByteArray(), 420, true)
@@ -1050,8 +1049,10 @@ class LocalWorkspaceTest {
                     }
                 }
             }
-            assertEquals("First workspace: café ☕\n", reopened.open(first))
-            assertEquals("Second workspace", reopened.open(second))
+            reopened.open(first)
+            reopened.open(second)
+            assertEquals(firstNote.toList(), NativeStore.readFile(firstStore.path, NOTE_PATH)?.toList())
+            assertEquals(secondNote.toList(), NativeStore.readFile(secondStore.path, NOTE_PATH)?.toList())
             assertEquals(listOf("3.22.101", "aarch64"), reopened.checkAlpine(first).lines())
         } finally {
             fixture.delete()
@@ -1060,5 +1061,9 @@ class LocalWorkspaceTest {
                 check(store.deleteRecursively())
             }
         }
+    }
+
+    private companion object {
+        const val NOTE_PATH = "/root/workspace-note.txt"
     }
 }

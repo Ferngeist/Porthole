@@ -11,6 +11,11 @@ Porthole runs ARM64 Linux workloads on Android: persistent Alpine workspaces, co
 - [`native/`](native/README.md): the JNI bridge to the runtime (`libappine.so`) and the Gradle tasks that build it.
 - [`vendor/appine`](UPSTREAM.md): the runtime, a fork of [Appine](https://github.com/mthli/appine), as a git submodule.
 
+## Upgrading
+
+Upgrading keeps existing workspaces and their guest files, including saved workspace notes.
+Workspace note editing has been removed, so unsaved editor drafts are discarded on upgrade.
+
 ## Build the native runtime
 
 You need a Linux build host with:

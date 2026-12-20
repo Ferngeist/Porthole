@@ -27,11 +27,7 @@ internal data class PortholeUiState(
 
 internal data class WorkspaceUi(
     val name: String,
-    val savedNote: String,
-    val draftNote: String,
     val owner: AppWorkspaces.OwnerInfo? = null,
-    val saving: Boolean = false,
-    val saveError: String? = null,
     val alpine: AlpineUi = AlpineUi.Idle,
     val command: String = "",
     val keepRunning: Boolean = false,
@@ -39,24 +35,7 @@ internal data class WorkspaceUi(
     val network: Boolean = false,
     val runMessage: String? = null,
     val jobNotificationsRequired: Boolean = false,
-) {
-    fun startSaving() = copy(saving = true, saveError = null)
-
-    fun finishSaving(note: String) = copy(savedNote = note, saving = false, saveError = null)
-
-    // A changed draft stays dirty even when a save of an older snapshot succeeds.
-    fun failSaving(message: String) = copy(saving = false, saveError = message)
-}
-
-/** Derived from the draft; a data-class copy cannot keep these in sync from its constructor. */
-internal val WorkspaceUi.noteBytes: Int
-    get() = noteByteCount(draftNote)
-
-internal val WorkspaceUi.dirty: Boolean
-    get() = draftNote != savedNote
-
-internal val WorkspaceUi.overNoteLimit: Boolean
-    get() = noteBytes > LocalWorkspace.MAX_NOTE_BYTES
+)
 
 internal sealed interface AlpineUi {
     data object Idle : AlpineUi
@@ -156,15 +135,13 @@ internal class PortholeViewModel(
             val result =
                 withContext(workspaceDispatcher) {
                     runCatching {
-                        val note = workspace.open(name)
-                        note to AppWorkspaces.get(getApplication()).ownerOf(name)
+                        workspace.open(name)
+                        AppWorkspaces.get(getApplication()).ownerOf(name)
                     }
                 }
             result
-                .onSuccess { (note, owner) ->
+                .onSuccess { owner ->
                     saved[KEY_OPENED] = name
-                    saved[KEY_SAVED_NOTE] = note
-                    saved[KEY_DRAFT_NOTE] = note
                     _state.update {
                         it.copy(
                             names = withLocal(it.names, name),
@@ -174,8 +151,6 @@ internal class PortholeViewModel(
                             workspace =
                                 WorkspaceUi(
                                     name,
-                                    savedNote = note,
-                                    draftNote = note,
                                     owner = owner,
                                     command = saved.get<String>(KEY_COMMAND + name).orEmpty(),
                                     network = networkSwitch.enabled(name),
@@ -184,35 +159,6 @@ internal class PortholeViewModel(
                     }
                 }.onFailure { error ->
                     _state.update { it.copy(openingName = null, openError = message(error)) }
-                }
-        }
-    }
-
-    fun onDraftChange(note: String) {
-        val current = _state.value.workspace ?: return
-        saved[KEY_DRAFT_NOTE] = note
-        _state.update {
-            it.updateWorkspace(current.name) { workspace ->
-                workspace.copy(draftNote = note, saveError = null)
-            }
-        }
-    }
-
-    fun save() {
-        val current = _state.value.workspace ?: return
-        if (current.saving || !current.dirty || current.overNoteLimit) return
-        val name = current.name
-        val note = current.draftNote
-        _state.update { it.updateWorkspace(name) { workspace -> workspace.startSaving() } }
-
-        viewModelScope.launch {
-            val result = withContext(workspaceDispatcher) { runCatching { workspace.save(name, note) } }
-            result
-                .onSuccess {
-                    saved[KEY_SAVED_NOTE] = note
-                    _state.update { it.updateWorkspace(name) { workspace -> workspace.finishSaving(note) } }
-                }.onFailure { error ->
-                    _state.update { it.updateWorkspace(name) { workspace -> workspace.failSaving(message(error)) } }
                 }
         }
     }
@@ -357,23 +303,16 @@ internal class PortholeViewModel(
     }
 
     fun closeWorkspace() {
-        val current = _state.value.workspace ?: return
-        if (current.saving) return
+        if (_state.value.workspace == null) return
         saved.remove<String>(KEY_OPENED)
-        saved.remove<String>(KEY_SAVED_NOTE)
-        saved.remove<String>(KEY_DRAFT_NOTE)
         _state.update { it.copy(workspace = null) }
     }
 
     private fun restoredWorkspace(): WorkspaceUi? {
         val name = saved.get<String>(KEY_OPENED) ?: return null
         if (!LocalWorkspace.isValidName(name)) return null
-        val savedNote = saved.get<String>(KEY_SAVED_NOTE) ?: ""
-        val draftNote = saved.get<String>(KEY_DRAFT_NOTE) ?: savedNote
         return WorkspaceUi(
             name,
-            savedNote,
-            draftNote,
             command = saved.get<String>(KEY_COMMAND + name).orEmpty(),
             network = networkSwitch.enabled(name),
         )
@@ -396,8 +335,6 @@ internal class PortholeViewModel(
                 }.asCoroutineDispatcher()
 
         const val KEY_OPENED = "opened"
-        const val KEY_SAVED_NOTE = "saved-note"
-        const val KEY_DRAFT_NOTE = "draft-note"
         const val KEY_COMMAND = "command:"
     }
 }

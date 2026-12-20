@@ -9,8 +9,6 @@ internal fun workspaceNameError(raw: String): String? {
     return if (name.isEmpty() || LocalWorkspace.isValidName(name)) null else WORKSPACE_NAME_RULE
 }
 
-internal fun noteByteCount(note: String): Int = note.encodeToByteArray().size
-
 internal data class AlpineReport(
     val version: String,
     val architecture: String,
