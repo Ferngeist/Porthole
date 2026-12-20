@@ -1,6 +1,7 @@
 import org.gradle.api.tasks.Sync
 import org.gradle.process.ExecOperations
 import java.io.ByteArrayOutputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -19,6 +20,49 @@ val seedVersion =
         ?.groupValues
         ?.get(1) ?: error("Missing Alpine version in fetch-rootfs")
 
+// Release signing stays out of Git: keystore.properties in the repo root (gitignored) or
+// PORTHOLE_KEYSTORE_FILE, PORTHOLE_KEYSTORE_PASSWORD, PORTHOLE_KEY_ALIAS, PORTHOLE_KEY_PASSWORD.
+val keystoreProperties =
+    rootProject
+        .file("keystore.properties")
+        .takeIf { it.isFile }
+        ?.let { file ->
+            Properties().apply { file.inputStream().use { stream -> load(stream) } }
+        }
+val releaseSigningValue = { key: String, env: String ->
+    keystoreProperties?.getProperty(key) ?: System.getenv(env)
+}
+val releaseStoreFile = releaseSigningValue("storeFile", "PORTHOLE_KEYSTORE_FILE")
+val releaseStorePassword = releaseSigningValue("storePassword", "PORTHOLE_KEYSTORE_PASSWORD")
+val releaseKeyAlias = releaseSigningValue("keyAlias", "PORTHOLE_KEY_ALIAS")
+val releaseKeyPassword = releaseSigningValue("keyPassword", "PORTHOLE_KEY_PASSWORD")
+val releaseSigningConfigured =
+    listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+        .all { !it.isNullOrBlank() }
+val unsignedReleaseRequested =
+    providers.gradleProperty("porthole.unsignedRelease").orNull == "true"
+if (!unsignedReleaseRequested) {
+    gradle.taskGraph.whenReady {
+        val packagesRelease =
+            allTasks.any { it.path == ":app:packageRelease" || it.path == ":app:bundleRelease" }
+        if (packagesRelease && !releaseSigningConfigured) {
+            throw GradleException(
+                "Release signing is not configured. Add keystore.properties to the repository " +
+                    "root (storeFile, storePassword, keyAlias, keyPassword) or set " +
+                    "PORTHOLE_KEYSTORE_FILE, PORTHOLE_KEYSTORE_PASSWORD, PORTHOLE_KEY_ALIAS " +
+                    "and PORTHOLE_KEY_PASSWORD; pass -Pporthole.unsignedRelease=true for an " +
+                    "unsigned inspection build.",
+            )
+        }
+    }
+}
+if (releaseSigningConfigured) {
+    require(rootProject.file(releaseStoreFile!!).isFile) {
+        "Release keystore not found: $releaseStoreFile (set storeFile in keystore.properties " +
+            "or PORTHOLE_KEYSTORE_FILE)"
+    }
+}
+
 android {
     namespace = "io.github.mthli.appine"
     compileSdk = 37
@@ -31,10 +75,28 @@ android {
         minSdk = 30
         targetSdk = 37
         versionCode = 1
-        versionName = "0.1"
+        versionName = "0.1.0"
         ndk.abiFilters += "arm64-v8a"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GUEST_BASE", "\"alpine-$seedVersion-appine-1\"")
+    }
+
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
@@ -127,6 +189,10 @@ val assets =
     tasks.register<StagePortholeFiles>("stagePortholeAssets") {
         from(seed)
         from(vendor.dir("android/app/src/main/assets/notices")) { into("notices") }
+        from(rootProject.file("LICENSE")) {
+            into("notices")
+            rename { "porthole-license.txt" }
+        }
         directory.set(layout.buildDirectory.dir("generated/portholeAssets"))
     }
 

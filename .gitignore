@@ -26,3 +26,6 @@ target/
 
 # Working wiki kept local
 docs/wiki/
+
+# Release signing properties (keystore stays outside the repo)
+keystore.properties
