@@ -2,17 +2,8 @@ package io.github.mthli.appine
 
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
-import android.system.OsConstants
-import java.io.ByteArrayOutputStream
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-private const val FIXED_TIMEOUT_MS = 60_000L
-private const val FIXED_POLL_MS = 20L
-private const val MAX_PORT = 65_535
-private const val FIXED_ID_PREFIX = "fixed-"
-private const val DIAGNOSE_SCRIPT = "test -s /etc/alpine-release && cat /etc/alpine-release && uname -m"
 private const val KEY_OFFSET = "offset"
 private const val KEY_STATE = "state"
 private const val KEY_MEMORY_LIMIT = "memoryLimit"
@@ -95,18 +86,6 @@ internal class MachineCommands(
         return reply.getBoolean(KEY_BRIDGED)
     }
 
-    fun diagnose(): Machine.Diagnostic {
-        session.openJobsIfNeeded(0)
-        val output = runFixed(DIAGNOSE_SCRIPT)
-        val errno = session.privatePathError
-        val denied =
-            errno == OsConstants.EACCES ||
-                errno == OsConstants.EPERM ||
-                errno == OsConstants.ENOENT
-        check(denied) { "Alpine worker did not confirm private storage denial (errno $errno)" }
-        return Machine.Diagnostic(output, errno)
-    }
-
     private fun spawn(
         id: String,
         argv: Array<String>,
@@ -140,39 +119,4 @@ internal class MachineCommands(
             },
             WORKER_REQUEST_TIMEOUT_MS,
         )
-
-    private fun runFixed(script: String): String {
-        val id = "$FIXED_ID_PREFIX${UUID.randomUUID()}"
-        try {
-            spawn(id, arrayOf("/bin/busybox", "sh", "-c", script), ".")
-            return fixedOutput(id)
-        } finally {
-            forgetJob(id)
-        }
-    }
-
-    private fun fixedOutput(id: String): String {
-        val output = ByteArrayOutputStream()
-        var offset = 0L
-        val deadline = SystemClock.elapsedRealtime() + FIXED_TIMEOUT_MS
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val frame = stepRequest(id, offset, stop = false, memoryLimit = 0)
-            val bytes = frame.getByteArray(KEY_OUTPUT) ?: ByteArray(0)
-            val base = frame.getLong(KEY_OFFSET, -1)
-            if (base >= 0) {
-                output.write(bytes)
-                offset = base + bytes.size
-            }
-            val state = frame.getInt(KEY_STATE)
-            if (state == MachineProtocol.LIVE) {
-                Thread.sleep(FIXED_POLL_MS)
-                continue
-            }
-            check(state == MachineProtocol.EXITED) { "Alpine action stopped" }
-            val exit = frame.getInt(KEY_EXIT)
-            check(exit == 0) { "Alpine exited $exit: ${output.toString(Charsets.UTF_8.name())}" }
-            return output.toString(Charsets.UTF_8.name()).trim()
-        }
-        error("Alpine action timed out")
-    }
 }

@@ -6,21 +6,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,7 +24,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -38,11 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -50,7 +41,6 @@ import androidx.compose.ui.unit.dp
 internal fun WorkspaceEditor(
     workspace: WorkspaceUi,
     onClose: () -> Unit,
-    onCheck: () -> Unit,
     onCommandChange: (String) -> Unit,
     onKeepRunningChange: (Boolean) -> Unit,
     onNetworkChange: (Boolean) -> Unit,
@@ -88,10 +78,6 @@ internal fun WorkspaceEditor(
     ) { padding ->
         ScreenColumn(padding) {
             workspace.owner?.let { OwnerCard(it, onDetach) }
-            AlpineCard(
-                alpine = workspace.alpine,
-                onCheck = onCheck,
-            )
             RunCard(
                 workspace = workspace,
                 onCommandChange = onCommandChange,
@@ -134,100 +120,6 @@ private fun OwnerCard(
                 Text("Detach")
             }
         }
-    }
-}
-
-@Composable
-private fun AlpineCard(
-    alpine: AlpineUi,
-    onCheck: () -> Unit,
-) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Alpine environment", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Local diagnostic for this workspace.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            when (alpine) {
-                AlpineUi.Idle -> {
-                    Text(
-                        "Version and architecture haven't been checked yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FilledTonalButton(onClick = onCheck) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Check Alpine")
-                    }
-                }
-                AlpineUi.Checking -> BusyRow("Checking Alpine…")
-                is AlpineUi.Ready -> {
-                    StatusRow("Alpine version", alpine.version)
-                    StatusRow("Architecture", alpine.architecture)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            "Alpine is responding.",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        )
-                    }
-                    TextButton(onClick = onCheck) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Check again")
-                    }
-                }
-                is AlpineUi.Failed ->
-                    ErrorPanel(
-                        title = "Couldn't check Alpine",
-                        message = alpine.message,
-                        actionLabel = "Try again",
-                        onAction = onCheck,
-                    )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusRow(
-    label: String,
-    value: String,
-) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.titleSmall,
-            textAlign = TextAlign.End,
-        )
     }
 }
 

@@ -117,7 +117,6 @@ internal fun PortholeApp(
                 WorkspaceEditor(
                     workspace = workspace,
                     onClose = viewModel::closeWorkspace,
-                    onCheck = viewModel::checkAlpine,
                     onCommandChange = viewModel::onCommandChange,
                     onKeepRunningChange = viewModel::onKeepRunningChange,
                     onNetworkChange = viewModel::onNetworkChange,

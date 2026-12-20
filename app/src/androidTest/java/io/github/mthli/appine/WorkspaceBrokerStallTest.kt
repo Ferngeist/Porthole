@@ -104,7 +104,9 @@ class WorkspaceBrokerStallTest {
             storage.join()
             storage.checkFailure()
             assertEquals(note, NativeStore.readFile(store.path, NOTE_PATH)?.toString(Charsets.UTF_8))
-            assertTrue(workspace.checkAlpine(name).isNotBlank())
+            Machines.bind(context, store).use { machine ->
+                assertTrue(machine.assertGuestWorks().isNotBlank())
+            }
         } finally {
             broker?.revoke()
             holder?.join(5_000)

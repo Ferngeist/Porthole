@@ -28,7 +28,6 @@ internal data class PortholeUiState(
 internal data class WorkspaceUi(
     val name: String,
     val owner: AppWorkspaces.OwnerInfo? = null,
-    val alpine: AlpineUi = AlpineUi.Idle,
     val command: String = "",
     val keepRunning: Boolean = false,
     /** Whether the workspace may reach the internet through Porthole. */
@@ -36,21 +35,6 @@ internal data class WorkspaceUi(
     val runMessage: String? = null,
     val jobNotificationsRequired: Boolean = false,
 )
-
-internal sealed interface AlpineUi {
-    data object Idle : AlpineUi
-
-    data object Checking : AlpineUi
-
-    data class Ready(
-        val version: String,
-        val architecture: String,
-    ) : AlpineUi
-
-    data class Failed(
-        val message: String,
-    ) : AlpineUi
-}
 
 internal class PortholeViewModel(
     application: Application,
@@ -159,39 +143,6 @@ internal class PortholeViewModel(
                     }
                 }.onFailure { error ->
                     _state.update { it.copy(openingName = null, openError = message(error)) }
-                }
-        }
-    }
-
-    fun checkAlpine() {
-        val current = _state.value.workspace ?: return
-        if (current.alpine is AlpineUi.Checking) return
-        val name = current.name
-        _state.update { it.updateWorkspace(name) { workspace -> workspace.copy(alpine = AlpineUi.Checking) } }
-
-        viewModelScope.launch {
-            val result = withContext(workspaceDispatcher) { runCatching { workspace.checkAlpine(name) } }
-            result
-                .onSuccess { output ->
-                    val report = parseAlpineReport(output)
-                    _state.update {
-                        it.updateWorkspace(name) { workspace ->
-                            workspace.copy(
-                                alpine =
-                                    if (report == null) {
-                                        AlpineUi.Failed("Alpine did not report a version.")
-                                    } else {
-                                        AlpineUi.Ready(report.version, report.architecture)
-                                    },
-                            )
-                        }
-                    }
-                }.onFailure { error ->
-                    _state.update {
-                        it.updateWorkspace(name) { workspace ->
-                            workspace.copy(alpine = AlpineUi.Failed(message(error)))
-                        }
-                    }
                 }
         }
     }

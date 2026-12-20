@@ -8,15 +8,3 @@ internal fun workspaceNameError(raw: String): String? {
     val name = raw.trim()
     return if (name.isEmpty() || LocalWorkspace.isValidName(name)) null else WORKSPACE_NAME_RULE
 }
-
-internal data class AlpineReport(
-    val version: String,
-    val architecture: String,
-)
-
-/** Parses the fixed `cat /etc/alpine-release && uname -m` diagnostic. */
-internal fun parseAlpineReport(output: String): AlpineReport? {
-    val lines = output.lines().map(String::trim).filter(String::isNotEmpty)
-    val version = lines.firstOrNull() ?: return null
-    return AlpineReport(version, lines.getOrNull(1) ?: "Unknown")
-}

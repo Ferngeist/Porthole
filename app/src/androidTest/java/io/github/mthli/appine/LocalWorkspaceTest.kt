@@ -8,7 +8,6 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Parcel
 import android.os.Process
-import android.system.OsConstants
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,7 +33,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 class LocalWorkspaceTest {
     @Test
-    fun checkAlpineBindIsExclusiveAgainstRefCountedWorkspaceJobs() {
+    fun bindIsExclusiveAgainstRefCountedWorkspaceJobs() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "exclusive-${UUID.randomUUID().toString().take(8)}"
         val store = File(File(context.noBackupFilesDir, "workspaces"), name)
@@ -43,15 +42,14 @@ class LocalWorkspaceTest {
             Machines.bind(context, store).use { check ->
                 val busy = assertThrows(IllegalStateException::class.java) { Machines.acquire(context, store) }
                 assertTrue(busy.message.orEmpty().contains("busy"))
-                val report = check.commands.diagnose()
-                assertTrue(report.output.isNotBlank())
+                assertTrue(check.assertGuestWorks().isNotBlank())
             }
             val first = Machines.acquire(context, store)
             val shared = Machines.acquire(context, store)
             assertSame(first, shared)
             first.release()
-            val report = first.commands.diagnose()
-            assertTrue(report.output.isNotBlank())
+            val output = first.assertGuestWorks()
+            assertTrue(output.isNotBlank())
             shared.release()
             Machines.assertIdle(store)
         } finally {
@@ -71,8 +69,7 @@ class LocalWorkspaceTest {
             assertTrue(LocalWorkspace(context).create(name))
             old = Machines.acquire(context, store)
             old.openJobsIfNeeded(0)
-            val oldReport = old.commands.diagnose()
-            assertTrue(oldReport.output.isNotBlank())
+            assertTrue(old.assertGuestWorks().isNotBlank())
             Machines.fence(old)
             assertStoreBusy(context, store)
             old.close()
@@ -81,8 +78,7 @@ class LocalWorkspaceTest {
             assertNotSame(old, fresh)
             assertNotEquals(old.generation, fresh.generation)
             assertFalse(fresh.isClosed)
-            val freshReport = fresh.commands.diagnose()
-            assertTrue(freshReport.output.isNotBlank())
+            assertTrue(fresh.assertGuestWorks().isNotBlank())
             old.close()
             old.release()
             Machines.fence(old)
@@ -92,13 +88,7 @@ class LocalWorkspaceTest {
             assertSame(fresh, shared)
             shared.release()
             assertFalse(fresh.isClosed)
-            assertTrue(
-                fresh
-                    .commands
-                    .diagnose()
-                    .output
-                    .isNotBlank(),
-            )
+            assertTrue(fresh.assertGuestWorks().isNotBlank())
         } finally {
             runCatching { old?.close() }
             runCatching { fresh?.release() }
@@ -1013,10 +1003,10 @@ class LocalWorkspaceTest {
         try {
             fixture.writeText("Porthole host-only test fixture")
             assertThrows(IllegalArgumentException::class.java) { workspace.open("../$first") }
-            workspace.open(first)
+            assertTrue(workspace.create(first))
             val firstNote = "First workspace: café ☕\n".toByteArray()
             NativeStore.writeFile(firstStore.path, NOTE_PATH, firstNote, 384, true)
-            workspace.open(second)
+            assertTrue(workspace.create(second))
             val secondNote = "Second workspace".toByteArray()
             NativeStore.writeFile(secondStore.path, NOTE_PATH, secondNote, 384, true)
             val reopened = LocalWorkspace(context)
@@ -1026,26 +1016,24 @@ class LocalWorkspaceTest {
             assertEquals(firstNote.toList(), NativeStore.readFile(firstStore.path, NOTE_PATH)?.toList())
             assertEquals(secondNote.toList(), NativeStore.readFile(secondStore.path, NOTE_PATH)?.toList())
 
-            val denied = setOf(OsConstants.EACCES, OsConstants.EPERM, OsConstants.ENOENT)
             NativeStore.writeFile(firstStore.path, "/etc/alpine-release", "3.22.101\n".toByteArray(), 420, true)
             NativeStore.writeFile(secondStore.path, "/etc/alpine-release", "3.22.102\n".toByteArray(), 420, true)
+            val guestScript = "cat /etc/alpine-release; uname -m"
             Machines.bind(context, firstStore).use { a ->
                 Machines.bind(context, secondStore).use { b ->
                     assertTrue(setOf(Process.myUid(), a.uid, b.uid).size == 3)
                     assertNotEquals(a.generation, b.generation)
-                    val firstReport = a.commands.diagnose()
-                    val secondReport = b.commands.diagnose()
-                    assertEquals(listOf("3.22.101", "aarch64"), firstReport.output.lines())
-                    assertEquals(listOf("3.22.102", "aarch64"), secondReport.output.lines())
-                    assertTrue(firstReport.privatePathErrno in denied)
-                    assertTrue(secondReport.privatePathErrno in denied)
+                    val firstOutput = a.assertGuestWorks(guestScript)
+                    val secondOutput = b.assertGuestWorks(guestScript)
+                    assertEquals(listOf("3.22.101", "aarch64"), firstOutput.lines())
+                    assertEquals(listOf("3.22.102", "aarch64"), secondOutput.lines())
                     assertThrows(IllegalStateException::class.java) { Machines.bind(context, firstStore) }
 
                     a.close()
                     Machines.bind(context, firstStore).use { replacement ->
                         assertNotEquals(a.generation, replacement.generation)
                         assertNotEquals(b.uid, replacement.uid)
-                        assertEquals(firstReport, replacement.commands.diagnose())
+                        assertEquals(firstOutput, replacement.assertGuestWorks(guestScript))
                     }
                 }
             }
@@ -1053,7 +1041,6 @@ class LocalWorkspaceTest {
             reopened.open(second)
             assertEquals(firstNote.toList(), NativeStore.readFile(firstStore.path, NOTE_PATH)?.toList())
             assertEquals(secondNote.toList(), NativeStore.readFile(secondStore.path, NOTE_PATH)?.toList())
-            assertEquals(listOf("3.22.101", "aarch64"), reopened.checkAlpine(first).lines())
         } finally {
             fixture.delete()
             for (store in listOf(firstStore, secondStore)) {

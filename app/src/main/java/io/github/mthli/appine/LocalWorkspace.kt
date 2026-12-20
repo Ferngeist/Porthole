@@ -63,8 +63,6 @@ internal class LocalWorkspace(
         }
     }
 
-    fun checkAlpine(name: String): String = Machines.bind(context, existing(name)).use { it.commands.diagnose().output }
-
     internal fun existing(name: String): File {
         require(NAME.matches(name)) { "Invalid workspace name" }
         return File(root, name).also {

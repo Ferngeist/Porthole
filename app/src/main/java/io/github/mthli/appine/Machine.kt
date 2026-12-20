@@ -25,11 +25,6 @@ internal class Machine private constructor(
     context: Context,
     val store: File,
 ) : Closeable {
-    data class Diagnostic(
-        val output: String,
-        val privatePathErrno: Int,
-    )
-
     private val state = MachineState()
     private val transport = MachineTransport(context)
     private val session = MachineSession(context, store, transport, state)
@@ -46,6 +41,7 @@ internal class Machine private constructor(
     val uid: Int get() = transport.uid
     val deathConfirmed: Boolean get() = transport.deathConfirmed
     internal val ready: Boolean get() = session.ready
+    internal val privatePathError: Int get() = session.privatePathError
     internal val brokerEndpoint: WorkspaceNative.Broker? get() = session.brokerEndpoint
     internal val isClosed: Boolean get() = state.closed
     internal val closing: Boolean get() = state.closing
