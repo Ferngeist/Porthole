@@ -23,3 +23,6 @@ target/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Working wiki kept local
+docs/wiki/
