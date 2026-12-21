@@ -15,6 +15,8 @@ import java.util.concurrent.Executors
 
 internal data class PortholeUiState(
     val names: List<String> = emptyList(),
+    /** App-owned workspaces with their owner's display identity. */
+    val owners: Map<String, AppWorkspaces.OwnerInfo> = emptyMap(),
     val namesLoading: Boolean = true,
     val namesError: String? = null,
     val newName: String = "",
@@ -27,14 +29,16 @@ internal data class WorkspaceUi(
     val name: String,
     val savedNote: String,
     val draftNote: String,
+    val owner: AppWorkspaces.OwnerInfo? = null,
     val saving: Boolean = false,
     val saveError: String? = null,
     val alpine: AlpineUi = AlpineUi.Idle,
     val command: String = "",
     val keepRunning: Boolean = false,
-    /** Whether the workspace may reach the internet; services have no such switch. */
+    /** Whether the workspace may reach the internet through Porthole. */
     val network: Boolean = false,
     val runMessage: String? = null,
+    val jobNotificationsRequired: Boolean = false,
 ) {
     fun startSaving() = copy(saving = true, saveError = null)
 
@@ -81,6 +85,22 @@ internal class PortholeViewModel(
     private var loadingNames = false
 
     init {
+        _state.value.workspace?.name?.let { name ->
+            viewModelScope.launch {
+                val owner =
+                    withContext(workspaceDispatcher) {
+                        runCatching { AppWorkspaces.get(getApplication()).ownerOf(name) }.getOrNull()
+                    }
+                _state.update { state ->
+                    val current = state.workspace
+                    if (current?.name == name && current.owner == null && current.runMessage == null) {
+                        state.copy(workspace = current.copy(owner = owner))
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
         refreshNames()
     }
 
@@ -94,12 +114,19 @@ internal class PortholeViewModel(
         _state.update { it.copy(namesLoading = true, namesError = null) }
         viewModelScope.launch {
             try {
-                val result = withContext(workspaceDispatcher) { runCatching { workspace.names() } }
+                val result =
+                    withContext(workspaceDispatcher) {
+                        runCatching {
+                            val registry = AppWorkspaces.get(getApplication())
+                            workspace.names() to registry.owners()
+                        }
+                    }
                 result
-                    .onSuccess { names ->
+                    .onSuccess { (names, owners) ->
                         _state.update { state ->
                             state.copy(
-                                names = (names + listOfNotNull(state.workspace?.name)).distinct().sorted(),
+                                names = withLocal(names, state.workspace?.name),
+                                owners = owners,
                                 namesLoading = false,
                             )
                         }
@@ -126,15 +153,21 @@ internal class PortholeViewModel(
 
         _state.update { it.copy(openingName = name, openError = null) }
         viewModelScope.launch {
-            val result = withContext(workspaceDispatcher) { runCatching { workspace.open(name) } }
+            val result =
+                withContext(workspaceDispatcher) {
+                    runCatching {
+                        val note = workspace.open(name)
+                        note to AppWorkspaces.get(getApplication()).ownerOf(name)
+                    }
+                }
             result
-                .onSuccess { note ->
+                .onSuccess { (note, owner) ->
                     saved[KEY_OPENED] = name
                     saved[KEY_SAVED_NOTE] = note
                     saved[KEY_DRAFT_NOTE] = note
                     _state.update {
                         it.copy(
-                            names = (it.names + name).distinct().sorted(),
+                            names = withLocal(it.names, name),
                             newName = "",
                             openingName = null,
                             openError = null,
@@ -143,7 +176,8 @@ internal class PortholeViewModel(
                                     name,
                                     savedNote = note,
                                     draftNote = note,
-                                    command = savedCommand(name),
+                                    owner = owner,
+                                    command = saved.get<String>(KEY_COMMAND + name).orEmpty(),
                                     network = networkSwitch.enabled(name),
                                 ),
                         )
@@ -218,9 +252,12 @@ internal class PortholeViewModel(
 
     fun onCommandChange(command: String) {
         val current = _state.value.workspace ?: return
-        // Kept per workspace so leaving to activate jobs does not lose the command.
         saved[KEY_COMMAND + current.name] = command
-        _state.update { it.updateWorkspace(current.name) { workspace -> workspace.copy(command = command) } }
+        _state.update {
+            it.updateWorkspace(current.name) { workspace ->
+                workspace.copy(command = command, runMessage = null, jobNotificationsRequired = false)
+            }
+        }
     }
 
     fun onKeepRunningChange(keepRunning: Boolean) {
@@ -234,10 +271,18 @@ internal class PortholeViewModel(
         val name = current.name
         viewModelScope.launch {
             val saved = withContext(workspaceDispatcher) { networkSwitch.set(name, on) }
-            if (saved && !on) {
+            if (saved &&
+                !on
+            ) {
                 withContext(
                     workspaceDispatcher,
-                ) { WorkspaceJobs.get(getApplication()).liveWorkers[name]?.networkOff() }
+                ) {
+                    WorkspaceJobs
+                        .get(getApplication())
+                        .liveWorkers[name]
+                        ?.commands
+                        ?.networkOff()
+                }
             }
             _state.update {
                 it.updateWorkspace(name) { workspace ->
@@ -259,22 +304,55 @@ internal class PortholeViewModel(
         if (command.isBlank()) return
         val name = current.name
         viewModelScope.launch {
+            val store = withContext(workspaceDispatcher) { runCatching { workspace.existing(name) } }
+            val code =
+                store.getOrNull()?.let { directory ->
+                    WorkspaceJobs
+                        .get(getApplication())
+                        .startFromHost(name, directory, listOf("/bin/sh", "-c", command), "", keepRunning)
+                        .code
+                }
+            _state.update {
+                it.updateWorkspace(name) { workspace ->
+                    workspace.copy(
+                        runMessage = code?.let(::startMessage) ?: store.exceptionOrNull()?.let(::message),
+                        jobNotificationsRequired = code == WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Detaches the owning app: its commands stop, its streams close, the workspace becomes the user's. */
+    fun detachWorkspace() {
+        val current = _state.value.workspace ?: return
+        if (current.owner == null) return
+        val name = current.name
+        viewModelScope.launch {
             val result =
                 withContext(workspaceDispatcher) {
-                    runCatching {
-                        WorkspaceJobs
-                            .get(getApplication())
-                            .start(
-                                name,
-                                workspace.existing(name),
-                                listOf("/bin/sh", "-c", command),
-                                "",
-                                keepRunning,
-                            ).code
+                    runCatching { AppWorkspaces.get(getApplication()).detach(name) }
+                }
+            result
+                .onSuccess { detached ->
+                    _state.update { state ->
+                        if (!detached) {
+                            state.updateWorkspace(name) {
+                                it.copy(runMessage = "Porthole couldn't detach this app. Retry.")
+                            }
+                        } else {
+                            state
+                                .copy(owners = state.owners - name)
+                                .updateWorkspace(name) {
+                                    it.copy(owner = null, runMessage = "Detached. This workspace is now yours.")
+                                }
+                        }
+                    }
+                }.onFailure { error ->
+                    _state.update {
+                        it.updateWorkspace(name) { workspace -> workspace.copy(runMessage = message(error)) }
                     }
                 }
-            val message = result.fold(::startMessage, ::message)
-            _state.update { it.updateWorkspace(name) { workspace -> workspace.copy(runMessage = message) } }
         }
     }
 
@@ -296,12 +374,16 @@ internal class PortholeViewModel(
             name,
             savedNote,
             draftNote,
-            command = savedCommand(name),
+            command = saved.get<String>(KEY_COMMAND + name).orEmpty(),
             network = networkSwitch.enabled(name),
         )
     }
 
-    private fun savedCommand(name: String) = saved.get<String>(KEY_COMMAND + name).orEmpty()
+    /** Local workspace names with [opened] when it is one. */
+    private fun withLocal(
+        names: List<String>,
+        opened: String?,
+    ) = (names + listOfNotNull(opened)).distinct().sorted()
 
     private fun message(error: Throwable) = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
 
@@ -323,12 +405,16 @@ internal class PortholeViewModel(
 internal fun startMessage(code: WorkspaceJobs.StartCode): String =
     when (code) {
         WorkspaceJobs.StartCode.ACCEPTED -> "Started. Follow its output on the Jobs tab."
-        WorkspaceJobs.StartCode.ACTIVATION_REQUIRED -> "Activate jobs on the Jobs tab, then run again."
+        WorkspaceJobs.StartCode.ACTIVATION_REQUIRED, WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE ->
+            "Porthole couldn't start the workspace job service. Try again."
+        WorkspaceJobs.StartCode.NOTIFICATIONS_REQUIRED -> "Allow workspace job notifications to run commands."
         WorkspaceJobs.StartCode.BATTERY_EXEMPTION_REQUIRED ->
             "Keep running needs Porthole to run in the background. Allow it on the Jobs tab, then run again."
         WorkspaceJobs.StartCode.INVALID_ARGUMENT -> "The command is too long or contains a NUL character."
         WorkspaceJobs.StartCode.BUSY -> "Too many jobs are running. Stop one and retry."
         WorkspaceJobs.StartCode.FAILED -> "Porthole couldn't record the job. Retry."
+        WorkspaceJobs.StartCode.STALE -> "The command was stopped."
+        WorkspaceJobs.StartCode.NOT_GRANTED -> "This app no longer owns the workspace."
     }
 
 private fun PortholeUiState.updateWorkspace(

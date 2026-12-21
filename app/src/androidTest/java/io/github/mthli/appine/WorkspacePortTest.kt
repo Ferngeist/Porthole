@@ -9,6 +9,7 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -48,7 +49,7 @@ class WorkspacePortTest {
             jobs.stopFromHost(it.jobId)
         }
         await("workspace worker to release its store") {
-            runCatching { WorkspaceWorker.whileIdle(store) { store.deleteRecursively() } }.getOrDefault(false)
+            runCatching { Machines.whileIdle(store) { store.deleteRecursively() } }.getOrDefault(false)
         }
     }
 
@@ -120,7 +121,7 @@ class WorkspacePortTest {
 
     private fun startListener(handler: String): String {
         val script = "echo listening; /bin/busybox nc -l -p $PORT -s 127.0.0.1 -e $handler"
-        val start = jobs.start(workspace, store, listOf("sh", "-c", script), "")
+        val start = runBlocking { jobs.startFromHost(workspace, store, listOf("sh", "-c", script), "") }
         assertEquals(WorkspaceJobs.StartCode.ACCEPTED, start.code)
         val id = checkNotNull(start.jobId)
         await("listener") { "listening" in row(id).output }

@@ -1,7 +1,6 @@
 package io.github.mthli.appine
 
 import android.os.ParcelFileDescriptor
-import android.os.RemoteException
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.ExecutionException
@@ -25,7 +24,7 @@ internal class WorkspacePortStreams {
     /** Bridges [ends] to the guest's loopback [port] through [worker] and returns the caller's end. */
     fun connect(
         ends: WorkspaceRelay.Ends,
-        worker: JobWorker,
+        worker: Machine,
         port: Int,
     ): ParcelFileDescriptor {
         var handedOff = false
@@ -50,15 +49,13 @@ internal class WorkspacePortStreams {
 
     private fun attach(
         relay: WorkspaceRelay,
-        worker: JobWorker,
+        worker: Machine,
         port: Int,
         guest: ParcelFileDescriptor,
     ): Boolean =
         try {
-            worker.listening(port) && synchronized(this) { relay in streams } && worker.bridge(port, guest)
+            synchronized(this) { relay in streams } && worker.commands.bridge(port, guest)
         } catch (_: IllegalStateException) {
-            false
-        } catch (_: RemoteException) {
             false
         } catch (_: ExecutionException) {
             false
@@ -74,6 +71,14 @@ internal class WorkspacePortStreams {
     @Synchronized
     private fun release(relay: WorkspaceRelay) {
         streams.remove(relay)
+    }
+
+    /** Releases an unconnected reservation without starting its relays. */
+    fun cancel(ends: WorkspaceRelay.Ends) {
+        synchronized(this) { streams.remove(ends.relay) }
+        ends.relay.close()
+        runCatching { ends.guest.close() }
+        runCatching { ends.app.close() }
     }
 
     /** Closes every stream and refuses new ones: the machine's commands or worker have ended. */

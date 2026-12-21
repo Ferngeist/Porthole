@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Porthole Client</string>
+    <string name="workspace_key">Workspace key</string>
+    <string name="setup_command">Setup command</string>
+    <string name="listener_command">Listener command</string>
+    <string name="port">Port</string>
+    <string name="network">Network</string>
+    <string name="request_workspace">Request workspace</string>
+    <string name="run_setup">Run setup</string>
+    <string name="start_listener">Start listener</string>
+    <string name="connect">Connect</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="workspace_approved">Workspace access granted.</string>
+    <string name="workspace_denied">Workspace access not granted.</string>
+    <string name="workspace_unavailable">Porthole workspace service is unavailable.</string>
+    <string name="workspace_command_unavailable">Workspace command could not be run.</string>
+    <string name="workspace_command_refused">Workspace command refused: %1$s</string>
+    <string name="workspace_connection_unavailable">Workspace connection unavailable.</string>
+    <string name="workspace_no_command">No running command to reconnect to.</string>
+    <string name="activation_failed">Porthole could not start its background service.</string>
+</resources>

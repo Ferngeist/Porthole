@@ -11,6 +11,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Started only by an explicit interaction in the visible host activity. */
 class WorkspaceJobService : Service() {
@@ -45,7 +48,7 @@ class WorkspaceJobService : Service() {
                 .setSmallIcon(android.R.drawable.stat_notify_more)
                 .setContentTitle("Porthole workspace jobs")
                 .setContentText("Open to view or stop workspace jobs")
-                .setContentIntent(jobs.activation())
+                .setContentIntent(jobs.openJobs())
                 .setOngoing(true)
                 .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -73,9 +76,23 @@ class WorkspaceJobService : Service() {
     internal companion object {
         private const val CHANNEL = "workspace-jobs"
         private const val NOTIFICATION = 7021
+        private const val FOREGROUND_TIMEOUT_MS = 5_000L
+
+        suspend fun requestForeground(
+            context: Context,
+            foreground: StateFlow<WorkspaceJobService?>,
+        ): Boolean {
+            try {
+                context.startForegroundService(Intent(context, WorkspaceJobService::class.java))
+            } catch (_: IllegalStateException) {
+                return false
+            }
+            return withTimeoutOrNull(FOREGROUND_TIMEOUT_MS) { foreground.first { it != null } } != null
+        }
 
         /** Brings the service up for saved keep-running commands: at boot and when Porthole opens. */
         fun resumeKeepRunning(context: Context) {
+            if (!notificationsEnabled(context)) return
             if (KeepRunningStore(context).all().isEmpty()) return
             try {
                 context.startForegroundService(Intent(context, WorkspaceJobService::class.java))

@@ -55,7 +55,7 @@ class WorkspaceBrokerStallTest {
             holder =
                 Thread({
                     try {
-                        WorkspaceWorker.withStore(store, wait = true) {
+                        Machines.withStore(store, wait = true) {
                             entered.countDown()
                             WorkspaceNative.fileCommand(store, storage, frame)
                         }
@@ -71,7 +71,7 @@ class WorkspaceBrokerStallTest {
 
             val busyStart = SystemClock.elapsedRealtime()
             assertThrows(IllegalStateException::class.java) {
-                WorkspaceWorker.withStore(store, wait = false) { error("busy admission ran") }
+                Machines.withStore(store, wait = false) { error("busy admission ran") }
             }
             val busyDelay = SystemClock.elapsedRealtime() - busyStart
             assertTrue("busy admission waited $busyDelay ms", busyDelay < 1_000)
@@ -109,7 +109,7 @@ class WorkspaceBrokerStallTest {
                     broker?.join()
                 }
             }
-            WorkspaceWorker.assertIdle(store)
+            Machines.assertIdle(store)
             check(store.deleteRecursively())
         }
     }

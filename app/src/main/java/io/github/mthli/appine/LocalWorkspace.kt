@@ -1,9 +1,12 @@
 package io.github.mthli.appine
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
 
 private const val PRIVATE_FILE_MODE = 384
 
@@ -11,7 +14,7 @@ private const val PRIVATE_FILE_MODE = 384
 internal class LocalWorkspace(
     private val context: Context,
 ) {
-    private val root = File(context.noBackupFilesDir, "workspaces")
+    private val root = directory(context)
 
     fun names(): List<String> =
         synchronized(order) {
@@ -32,11 +35,17 @@ internal class LocalWorkspace(
                 File(root, name).also { if (!it.exists()) importSeed(it) }
             }
         check(store.isDirectory) { "Workspace store is not a directory" }
-        return WorkspaceWorker.withStore(store) {
-            check(it == null) { "Workspace has an active Alpine worker" }
-            NativeStore.readFile(store.path, NOTE)?.toString(Charsets.UTF_8).orEmpty()
-        }
+        return readNote(store)
     }
+
+    private fun readNote(store: File): String =
+        try {
+            ParcelFileDescriptor.adoptFd(NativeBrowse.browseOpen(store.path, NOTE)).use { input ->
+                FileInputStream(input.fileDescriptor).readBytes().toString(Charsets.UTF_8)
+            }
+        } catch (_: FileNotFoundException) {
+            ""
+        }
 
     fun create(name: String): Boolean =
         synchronized(order) {
@@ -76,14 +85,16 @@ internal class LocalWorkspace(
         val data = note.toByteArray(Charsets.UTF_8)
         require(data.size <= MAX_NOTE_BYTES) { "Notes are limited to $MAX_NOTE_BYTES UTF-8 bytes." }
         val store = existing(name)
-        WorkspaceWorker.withStore(store) {
-            check(it == null) { "Workspace has an active Alpine worker" }
+        Machines.withStore(store) { broker ->
+            check(broker == null) { "Workspace has an active Alpine worker" }
             NativeStore.writeFile(store.path, STAGED_NOTE, data, PRIVATE_FILE_MODE, true)
-            WorkspaceWorker.bind(context, store).use { worker -> worker.commitNote() }
+            Machines.bind(context, store).use { worker ->
+                worker.commands.commitNote()
+            }
         }
     }
 
-    fun checkAlpine(name: String): String = WorkspaceWorker.bind(context, existing(name)).use { it.diagnose().output }
+    fun checkAlpine(name: String): String = Machines.bind(context, existing(name)).use { it.commands.diagnose().output }
 
     internal fun existing(name: String): File {
         require(NAME.matches(name)) { "Invalid workspace name" }
@@ -95,6 +106,9 @@ internal class LocalWorkspace(
     internal companion object {
         private val order = Any()
         private val NAME = Regex("^[a-z0-9][a-z0-9-]{0,31}$")
+
+        fun directory(context: Context): File = File(context.noBackupFilesDir, "workspaces")
+
         const val MAX_NOTE_BYTES = 4096
         const val NOTE = "/root/workspace-note.txt"
         const val STAGED_NOTE = "/root/.workspace-note.new"

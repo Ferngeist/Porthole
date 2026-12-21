@@ -32,8 +32,8 @@ class WorkspaceJobWorkerTest {
             assertEquals(16 * 1024, args.sumOf { it.toByteArray().size })
             val frame =
                 Reader(worker, "max-argv", args)
-                    .until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
-            assertEquals(WorkerJobProtocol.EXITED, frame.getInt("state"))
+                    .until { next, _ -> next.getInt("state") != MachineProtocol.LIVE }
+            assertEquals(MachineProtocol.EXITED, frame.getInt("state"))
             assertEquals(0, frame.getInt("exit"))
         }
 
@@ -44,17 +44,17 @@ class WorkspaceJobWorkerTest {
             val info = ActivityManager.MemoryInfo()
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
-            assumeTrue("needs 1.5 GiB free", info.availMem - info.threshold > 1536L * 1024 * 1024)
-            // The pool's limit arrives with each step; dd's 768 MiB buffer is over it at once.
-            val script = "dd if=/dev/zero of=/dev/null bs=768M count=1000 2>/dev/null; echo rc=${'$'}?"
-            val hog = Reader(worker, "hog", arrayOf("/bin/sh", "-c", script), memoryLimit = 512L * 1024 * 1024)
+            assumeTrue("needs 1 GiB free", info.availMem - info.threshold > 1024L * 1024 * 1024)
+            // The pool's limit arrives with each step; dd's 256 MiB buffer is over it at once.
+            val script = "dd if=/dev/zero of=/dev/null bs=256M count=1000 2>/dev/null; echo rc=${'$'}?"
+            val hog = Reader(worker, "hog", arrayOf("/bin/sh", "-c", script), memoryLimit = 128L * 1024 * 1024)
             assertTrue(hog.step().getLong("memoryUsed") > 0)
-            val ended = hog.until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
-            assertEquals(WorkerJobProtocol.EXITED, ended.getInt("state"))
+            val ended = hog.until { next, _ -> next.getInt("state") != MachineProtocol.LIVE }
+            assertEquals(MachineProtocol.EXITED, ended.getInt("state"))
             assertEquals("rc=137\n", hog.output.toString())
             val after =
                 Reader(worker, "after", arrayOf("/bin/sh", "-c", "exit 3"))
-                    .until { next, _ -> next.getInt("state") != WorkerJobProtocol.LIVE }
+                    .until { next, _ -> next.getInt("state") != MachineProtocol.LIVE }
             assertEquals(3, after.getInt("exit"))
         }
 
@@ -76,13 +76,13 @@ class WorkspaceJobWorkerTest {
                 )
             val other = Reader(worker, "other", arrayOf("/bin/sh", "-c", "echo other-ready; exec sleep 1000"))
             val detachedReady = detached.until { _, text -> text.contains(Regex("child:[0-9]+\n")) }
-            assertEquals(WorkerJobProtocol.LIVE, detachedReady.getInt("state"))
+            assertEquals(MachineProtocol.LIVE, detachedReady.getInt("state"))
             val pid = Regex("child:([0-9]+)").find(detached.output.toString())!!.groupValues[1]
             other.until { _, text -> "other-ready" in text }
 
-            val stopped = detached.until(stop = true) { frame, _ -> frame.getInt("state") == WorkerJobProtocol.STOPPED }
+            val stopped = detached.until(stop = true) { frame, _ -> frame.getInt("state") == MachineProtocol.STOPPED }
             assertEquals(detached.offset, stopped.getLong("end"))
-            assertEquals(WorkerJobProtocol.LIVE, other.step().getInt("state"))
+            assertEquals(MachineProtocol.LIVE, other.step().getInt("state"))
             val probe =
                 Reader(worker, "probe", arrayOf("/bin/sh", "-c", "! kill -0 \"${'$'}1\" 2>/dev/null", "probe", pid))
             assertEquals(
@@ -92,7 +92,7 @@ class WorkspaceJobWorkerTest {
                         frame,
                         _,
                         ->
-                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                        frame.getInt("state") == MachineProtocol.EXITED
                     }.getInt("exit"),
             )
         }
@@ -114,10 +114,10 @@ class WorkspaceJobWorkerTest {
                     ),
                 )
             val live = job.until { _, text -> "detached-ready" in text }
-            assertEquals(WorkerJobProtocol.LIVE, live.getInt("state"))
+            assertEquals(MachineProtocol.LIVE, live.getInt("state"))
             Reader(worker, "release", arrayOf("/bin/touch", "release"))
-                .until { frame, _ -> frame.getInt("state") == WorkerJobProtocol.EXITED }
-            val exited = job.until { frame, _ -> frame.getInt("state") == WorkerJobProtocol.EXITED }
+                .until { frame, _ -> frame.getInt("state") == MachineProtocol.EXITED }
+            val exited = job.until { frame, _ -> frame.getInt("state") == MachineProtocol.EXITED }
             assertEquals(7, exited.getInt("exit"))
             assertEquals(job.offset, exited.getLong("end"))
             assertTrue(job.output.toString().endsWith("detached-done\n"))
@@ -128,7 +128,7 @@ class WorkspaceJobWorkerTest {
         withWorker { worker ->
             val id = "output"
             val first =
-                worker.stepJob(
+                worker.commands.stepJob(
                     id,
                     0,
                     false,
@@ -145,7 +145,7 @@ class WorkspaceJobWorkerTest {
                     ),
                     ".",
                 )
-            assertEquals(WorkerJobProtocol.LIVE, first.getInt("state"))
+            assertEquals(MachineProtocol.LIVE, first.getInt("state"))
             val probe =
                 Reader(worker, "proof-of-drain", arrayOf("/bin/sh", "-c", "while [ ! -e ready ]; do sleep 0.05; done"))
             assertEquals(
@@ -155,7 +155,7 @@ class WorkspaceJobWorkerTest {
                         frame,
                         _,
                         ->
-                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                        frame.getInt("state") == MachineProtocol.EXITED
                     }.getInt("exit"),
             )
 
@@ -165,7 +165,7 @@ class WorkspaceJobWorkerTest {
             val end = 524288L + "marker:a; echo not-executed\n".length
             val final =
                 reader.until { next, _ ->
-                    next.getInt("state") == WorkerJobProtocol.EXITED &&
+                    next.getInt("state") == MachineProtocol.EXITED &&
                         reader.offset == end
                 }
             assertEquals(end, final.getLong("end"))
@@ -183,7 +183,7 @@ class WorkspaceJobWorkerTest {
                         frame,
                         _,
                         ->
-                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                        frame.getInt("state") == MachineProtocol.EXITED
                     }.getInt("exit"),
             )
             val command = arrayOf("/bin/sh", "-c", "pwd; id -u; grep '^NoNewPrivs:' /proc/self/status")
@@ -195,12 +195,23 @@ class WorkspaceJobWorkerTest {
                         frame,
                         _,
                         ->
-                        frame.getInt("state") == WorkerJobProtocol.EXITED
+                        frame.getInt("state") == MachineProtocol.EXITED
                     }.getInt("exit"),
             )
-            assertTrue(valid.output.toString().startsWith("/workspace/inner\n65534\nNoNewPrivs:\t1\n"))
+            assertTrue(valid.output.toString().startsWith("/workspace/inner\n0\nNoNewPrivs:\t1\n"))
             val symlink = Reader(worker, "symlink-cwd", command, "alias")
-            assertEquals(WorkerJobProtocol.LAUNCH_FAILED, symlink.step().getInt("state"))
+            assertEquals(MachineProtocol.LAUNCH_FAILED, symlink.step().getInt("state"))
+        }
+
+    @Test
+    fun missingJobReplyIsolatedFromOtherJobs() =
+        withWorker { worker ->
+            val missing = worker.commands.stepJob("never-spawned", 0, false, null, ".")
+            assertEquals(MachineProtocol.NO_JOB, missing.getInt("state"))
+            val other = Reader(worker, "after-missing", arrayOf("/bin/sh", "-c", "echo still-works"))
+            val done = other.until { frame, _ -> frame.getInt("state") == MachineProtocol.EXITED }
+            assertEquals(0, done.getInt("exit"))
+            assertEquals("still-works\n", other.output.toString())
         }
 
     @Test
@@ -230,24 +241,24 @@ class WorkspaceJobWorkerTest {
             assertTrue("no exit record for the isolated worker", reason != null)
         }
 
-    private fun withWorker(block: (WorkspaceWorker) -> Unit) {
+    private fun withWorker(block: (Machine) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "job-${UUID.randomUUID().toString().take(12)}"
         val store = File(context.noBackupFilesDir, "workspaces/$name")
         try {
             check(LocalWorkspace(context).create(name))
-            WorkspaceWorker.bind(context, store).use {
+            Machines.bind(context, store).use {
                 it.openJobsIfNeeded(0)
                 block(it)
             }
         } finally {
-            WorkspaceWorker.assertIdle(store)
+            Machines.assertIdle(store)
             check(store.deleteRecursively())
         }
     }
 
     private class Reader(
-        private val worker: WorkspaceWorker,
+        private val worker: Machine,
         private val id: String,
         private var argv: Array<String>?,
         private val cwd: String = ".",
@@ -258,7 +269,7 @@ class WorkspaceJobWorkerTest {
         val output = ByteArrayOutputStream()
 
         fun step(stop: Boolean = false): Bundle {
-            val frame = worker.stepJob(id, offset, stop, argv, cwd, memoryLimit)
+            val frame = worker.commands.stepJob(id, offset, stop, argv, cwd, memoryLimit)
             argv = null
             val bytes = requireNotNull(frame.getByteArray("output"))
             offset = frame.getLong("offset") + bytes.size

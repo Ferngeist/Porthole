@@ -10,6 +10,15 @@ plugins {
 val native = evaluationDependsOn(":native")
 val vendor = rootProject.layout.projectDirectory.dir("vendor/appine")
 
+// The guest base names the immutable seed/runtime contract. Derive its seed version from the same
+// fetch-rootfs manifest the seed fetch pins; appine-1 is Porthole's import/runtime contract
+// revision and is bumped with it.
+val seedVersion =
+    Regex("(?m)^version=([0-9A-Za-z._-]+)$")
+        .find(vendor.file("scripts/fetch-rootfs").asFile.readText())
+        ?.groupValues
+        ?.get(1) ?: error("Missing Alpine version in fetch-rootfs")
+
 android {
     namespace = "io.github.mthli.appine"
     compileSdk = 37
@@ -25,6 +34,7 @@ android {
         versionName = "0.1"
         ndk.abiFilters += "arm64-v8a"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GUEST_BASE", "\"alpine-$seedVersion-appine-1\"")
     }
 
     buildFeatures {
@@ -35,10 +45,20 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    sourceSets {
+        // Package fixtures shared by the JVM tests and the device tests.
+        for (name in listOf("test", "androidTest")) {
+            getByName(name) {
+                kotlin.srcDir("src/sharedTest/java")
+                java.srcDir("src/sharedTest/java")
+            }
+        }
+    }
     packaging.jniLibs.useLegacyPackaging = false
 }
 
 dependencies {
+    implementation(project(":porthole-api"))
     implementation(platform("androidx.compose:compose-bom:2026.11.01"))
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.animation:animation")
@@ -48,9 +68,9 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
-
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     testImplementation("junit:junit:4.13.2")
 }
 

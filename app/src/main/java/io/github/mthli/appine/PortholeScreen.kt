@@ -52,10 +52,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 
 private const val SCREEN_SLIDE_DIVISOR = 8
 
@@ -120,6 +124,7 @@ internal fun PortholeApp(
                     onKeepRunningChange = viewModel::onKeepRunningChange,
                     onNetworkChange = viewModel::onNetworkChange,
                     onRun = viewModel::runCommand,
+                    onDetach = viewModel::detachWorkspace,
                 )
             } else {
                 PortholeTabs(
@@ -410,6 +415,7 @@ private fun WorkspaceList(
                         state.names.forEachIndexed { index, name ->
                             WorkspaceRow(
                                 name = name,
+                                owner = state.owners[name],
                                 opening = state.openingName == name,
                                 enabled = state.openingName == null,
                                 onClick = { onOpenWorkspace(name) },
@@ -430,15 +436,30 @@ private fun WorkspaceList(
 @Composable
 private fun WorkspaceRow(
     name: String,
+    owner: AppWorkspaces.OwnerInfo?,
     opening: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val badgeIcon =
+        remember(owner?.owner?.packageName) {
+            owner?.let {
+                runCatching {
+                    context.packageManager
+                        .getApplicationIcon(it.owner.packageName)
+                        .toBitmap(48, 48)
+                        .asImageBitmap()
+                }.getOrNull()
+            }
+        }
     EntryRow(
         badge = name.take(1).uppercase(),
+        badgeIcon = badgeIcon,
         badgeContainer = MaterialTheme.colorScheme.primaryContainer,
         badgeContent = MaterialTheme.colorScheme.onPrimaryContainer,
         title = name,
+        supporting = owner?.let { "Owned by ${it.label}" },
         enabled = enabled,
         onClick = onClick,
         trailing = {

@@ -5,17 +5,24 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeoutException
 
 /** One host-owned lifetime, independent of client Binder sessions. */
 internal class WorkspaceJobs private constructor(
@@ -24,10 +31,14 @@ internal class WorkspaceJobs private constructor(
     enum class StartCode {
         ACCEPTED,
         ACTIVATION_REQUIRED,
+        NOTIFICATIONS_REQUIRED,
         BATTERY_EXEMPTION_REQUIRED,
+        SERVICE_UNAVAILABLE,
         INVALID_ARGUMENT,
         BUSY,
         FAILED,
+        STALE,
+        NOT_GRANTED,
     }
 
     enum class State(
@@ -46,6 +57,7 @@ internal class WorkspaceJobs private constructor(
     data class Start(
         val code: StartCode,
         val jobId: String? = null,
+        val keepId: String? = null,
     )
 
     data class Status(
@@ -68,6 +80,19 @@ internal class WorkspaceJobs private constructor(
         val output: String,
         val canRunAgain: Boolean,
         val keepRunning: Boolean,
+        val owner: AppOwner? = null,
+    )
+
+    data class Located(
+        val workspaceId: String,
+        val owner: AppOwner?,
+    )
+
+    data class CommandRead(
+        val state: State,
+        val offset: Long,
+        val bytes: ByteArray,
+        val exitCode: Int?,
     )
 
     private class Job(
@@ -79,6 +104,7 @@ internal class WorkspaceJobs private constructor(
         val admittedAt: Long,
         /** The keep-running command this run belongs to; cleared once a later run takes over or it is stopped. */
         var keepId: String? = null,
+        val owner: AppOwner? = null,
     ) : JobProgress() {
         val startedAt = SystemClock.elapsedRealtime()
         var argv: Array<String>? = null
@@ -86,6 +112,85 @@ internal class WorkspaceJobs private constructor(
         var dispatched = false
         var restored = false
         var outputSavedAt = 0L
+        var launch = Launch.NOT_STARTED
+        var generation: Generation? = null
+    }
+
+    /** How far a job's first launch has got; anything but a reply-confirmed launch is uncertain. */
+    private enum class Launch {
+        NOT_STARTED,
+        UNCERTAIN,
+        CONFIRMED,
+    }
+
+    /** Shared completion for one workspace's revocation: sweeps start it, Detach joins it. */
+    internal inner class Revocation(
+        private val workspaceId: String,
+    ) {
+        private val done = CompletableFuture<Unit>()
+        private var pending = 0
+        private var started = false
+        private val work = mutableListOf<() -> Boolean>()
+        private val killing = mutableSetOf<Any>()
+
+        internal fun addKill(
+            generation: Any,
+            kill: () -> Boolean,
+        ) {
+            synchronized(this@WorkspaceJobs) {
+                if (!killing.add(generation)) return
+                pending++
+                if (started) revoker.execute { run(kill) } else work.add(kill)
+            }
+        }
+
+        internal fun start() {
+            val queued =
+                synchronized(this@WorkspaceJobs) {
+                    if (started) return
+                    started = true
+                    work.toList().also { work.clear() }
+                }
+            for (kill in queued) revoker.execute { run(kill) }
+        }
+
+        private fun run(kill: () -> Boolean) {
+            val confirmed =
+                try {
+                    kill()
+                } catch (_: Exception) {
+                    false
+                }
+            if (!confirmed) {
+                revoker.schedule({ run(kill) }, KILL_RETRY_MS, MILLISECONDS)
+                return
+            }
+            val finished =
+                synchronized(this@WorkspaceJobs) {
+                    pending--
+                    if (pending == 0) {
+                        if (revocations[workspaceId] === this) revocations.remove(workspaceId)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            if (finished) done.complete(Unit)
+        }
+
+        /** Waits up to [timeoutMs] for completion; false while incomplete or interrupted. */
+        fun await(timeoutMs: Long): Boolean =
+            try {
+                done.get(timeoutMs, MILLISECONDS)
+                true
+            } catch (_: TimeoutException) {
+                false
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } catch (_: ExecutionException) {
+                true
+            }
     }
 
     /** One workspace's worker binding and the loop that steps its live jobs; ends when none are left. */
@@ -93,17 +198,24 @@ internal class WorkspaceJobs private constructor(
         val workspaceId: String,
         val store: File,
     ) {
-        @Volatile var worker: WorkspaceWorker? = null
+        @Volatile var worker: Machine? = null
         var closing = false
+
+        @Volatile var fenced = false
+        private var acquiring = false
         private val started = System.currentTimeMillis()
 
         /** The worker's memory in use at its last step, for the other workspaces' share of the pool. */
         @Volatile var memoryUsed = 0L
 
-        private fun memoryLimit(): Long =
-            synchronized(this@WorkspaceJobs) {
-                sharedMemoryLimit(pool.size(), generations.values.filter { it !== this }.map { it.memoryUsed })
-            }
+        private val memoryLimit: Long
+            get() =
+                synchronized(this@WorkspaceJobs) {
+                    sharedMemoryLimit(
+                        pool.size(),
+                        generations.values.filter { it !== this }.map { it.memoryUsed },
+                    )
+                }
 
         val forget = mutableSetOf<String>()
 
@@ -111,7 +223,12 @@ internal class WorkspaceJobs private constructor(
         val streams = WorkspacePortStreams()
 
         fun tick() {
-            val (batch, ending) = synchronized(this@WorkspaceJobs) { nextBatch().let { it to closing } }
+            val state =
+                synchronized(this@WorkspaceJobs) {
+                    if (fenced) null else nextBatch().let { it to closing }
+                }
+            if (state == null) return
+            val (batch, ending) = state
             if (ending) {
                 close()
                 return
@@ -119,61 +236,121 @@ internal class WorkspaceJobs private constructor(
             val worker = workerFor(batch) ?: return
             if (worker.deathConfirmed) {
                 interrupt(worker)
-                schedule()
+                executor.schedule({ tick() }, POLL_MS, MILLISECONDS)
                 return
             }
             try {
-                worker.openJobsIfNeeded(memoryLimit())
-                for (id in forget) worker.forgetJob(id)
+                worker.openJobsIfNeeded(memoryLimit)
+                for (id in forget) worker.commands.forgetJob(id)
                 forget.clear()
                 for (job in batch) {
-                    val step = synchronized(this@WorkspaceJobs) { nextStep(job) } ?: continue
-                    val reply = worker.stepJob(job.id, step.offset, step.stop, step.argv, job.cwd, memoryLimit())
-                    memoryUsed = reply.getLong("memoryUsed", memoryUsed)
-                    synchronized(this@WorkspaceJobs) { ingest(job, reply) }
+                    step(job, worker)?.let { memoryUsed = it }
                 }
             } catch (_: Exception) {
-                synchronized(this@WorkspaceJobs) {
-                    if (worker.deathConfirmed) {
-                        interrupt(worker)
-                    } else {
-                        live().forEach { it.status = lostContact(false) }
-                    }
+                stepLost(worker)
+            }
+            if (!fenced) executor.schedule({ tick() }, POLL_MS, MILLISECONDS)
+        }
+
+        private fun stepLost(worker: Machine) {
+            if (fenced) return
+            synchronized(this@WorkspaceJobs) {
+                if (fenced) return
+                if (worker.deathConfirmed) {
+                    interrupt(worker)
+                } else {
+                    live.forEach { it.status = lostContact(false) }
                 }
             }
-            schedule()
+        }
+
+        /** Runs one worker step for [job]; launch state is recorded under the jobs lock. */
+        private fun step(
+            job: Job,
+            worker: Machine,
+        ): Long? {
+            val step = synchronized(this@WorkspaceJobs) { nextStep(job) } ?: return null
+            val reply =
+                worker.commands.stepJob(
+                    job.id,
+                    step.offset,
+                    step.stop,
+                    step.argv,
+                    job.cwd,
+                    memoryLimit,
+                ) {
+                    synchronized(this@WorkspaceJobs) {
+                        if (job.launch == Launch.UNCERTAIN) job.launch = Launch.CONFIRMED
+                    }
+                }
+            val used = runCatching { reply.getLong("memoryUsed", memoryUsed) }.getOrDefault(memoryUsed)
+            synchronized(this@WorkspaceJobs) {
+                try {
+                    ingest(job, reply)
+                } catch (_: Exception) {
+                    settleUnusable(job, stopped = false)
+                }
+            }
+            return used
         }
 
         /** Settles never-dispatched stops, then returns the live jobs; empty once the generation closes. */
         private fun nextBatch(): List<Job> {
             if (!closing) {
-                live().filter { it.stop && !it.dispatched }.forEach {
+                live.filter { it.stop && !it.dispatched }.forEach {
                     finish(it, Status(State.STOPPED, finalOffset = 0L))
                 }
-                closing = live().isEmpty() && streams.isEmpty
+                closing = live.isEmpty() && streams.isEmpty
             }
             if (!closing) wake.keep()
-            return if (closing) emptyList() else live()
+            return if (closing) emptyList() else live
         }
 
-        /** The generation's worker, bound on first use; a bind failure fails [batch] and retries later. */
-        private fun workerFor(batch: List<Job>): WorkspaceWorker? =
-            this.worker ?: try {
-                WorkspaceWorker.assertIdle(store)
-                WorkspaceWorker.bind(context, store).also { this.worker = it }
-            } catch (_: Exception) {
-                synchronized(this@WorkspaceJobs) { batch.forEach { finish(it, Status(State.FAILED, finalOffset = 0)) } }
-                schedule()
-                null
+        /** The generation's worker, bound on first use. A bind failure fails [batch]; a closing reservation defers. */
+        private fun workerFor(batch: List<Job>): Machine? {
+            this.worker?.let { return it }
+            synchronized(this@WorkspaceJobs) {
+                if (fenced || closing || acquiring) return null
+                acquiring = true
             }
+            val machine =
+                try {
+                    Machines.acquireOrDefer(context, store)
+                } catch (_: Exception) {
+                    acquireFailed(batch)
+                    null
+                }
+            if (machine == null) {
+                synchronized(this@WorkspaceJobs) { acquiring = false }
+                if (!fenced) executor.schedule({ tick() }, POLL_MS, MILLISECONDS)
+                return null
+            }
+            val accepted =
+                synchronized(this@WorkspaceJobs) {
+                    if (fenced) Machines.fence(machine)
+                    worker = machine
+                    acquiring = false
+                    !fenced && !closing
+                }
+            if (!accepted && !fenced) executor.schedule({ tick() }, POLL_MS, MILLISECONDS)
+            return if (accepted) machine else null
+        }
+
+        private fun acquireFailed(batch: List<Job>) {
+            synchronized(this@WorkspaceJobs) {
+                if (!fenced && !closing) batch.forEach { finish(it, Status(State.FAILED, finalOffset = 0)) }
+                acquiring = false
+            }
+        }
 
         /** Claims [job] for one worker step, or null when it is settled or stopped before dispatch. */
         private fun nextStep(job: Job): Step? {
-            if (closing || job.status.state.terminal) return null
+            if (closing || fenced || job.status.state.terminal) return null
             if (job.stop && !job.dispatched) {
                 finish(job, Status(State.STOPPED, finalOffset = 0))
                 return null
             }
+            if (job.argv != null && job.launch == Launch.NOT_STARTED) job.launch = Launch.UNCERTAIN
             job.dispatched = true
             return Step(job.output.end, job.stop, job.argv)
         }
@@ -182,10 +359,19 @@ internal class WorkspaceJobs private constructor(
             job: Job,
             reply: Bundle,
         ) {
-            val bytes = requireNotNull(reply.getByteArray("output"))
-            val offset = reply.getLong("offset", -1)
+            val bytes = reply.getByteArray("output")
             val state = reply.getInt("state")
-            check(bytes.size <= WorkerJobProtocol.CHUNK && offset >= job.output.end)
+            val offset = reply.getLong("offset", -1)
+            val stopped = state == MachineProtocol.NO_JOB && job.stop
+            if (bytes == null || bytes.size > MachineProtocol.CHUNK) {
+                settleUnusable(job, stopped)
+                return
+            }
+            val valid = state in VALID_STATES && offset >= job.output.end
+            if (!valid) {
+                settleUnusable(job, stopped)
+                return
+            }
             job.output.append(offset, bytes)
             // Saved now and then, so a job cut short by this process's death still shows its last output.
             val now = SystemClock.elapsedRealtime()
@@ -194,16 +380,15 @@ internal class WorkspaceJobs private constructor(
                 history.edit { putString(job.id, entry(job)) }
             }
             job.argv = null // The live generation now owns the immutable admission.
-            if (state != WorkerJobProtocol.LIVE && job.output.end == reply.getLong("end", -1)) {
+            if (state != MachineProtocol.LIVE && job.output.end == reply.getLong("end", -1)) {
                 val status =
                     when (state) {
-                        WorkerJobProtocol.EXITED ->
+                        MachineProtocol.EXITED ->
                             reply.getInt("exit").let { exit ->
                                 Status(State.EXITED, exit, job.output.end, killedReason(exit, pool.size()))
                             }
-                        WorkerJobProtocol.STOPPED -> Status(State.STOPPED, finalOffset = job.output.end)
-                        WorkerJobProtocol.LAUNCH_FAILED -> Status(State.FAILED, finalOffset = job.output.end)
-                        else -> error("Unexpected worker job state")
+                        MachineProtocol.STOPPED -> Status(State.STOPPED, finalOffset = job.output.end)
+                        else -> Status(State.FAILED, finalOffset = job.output.end)
                     }
                 finish(job, status)
                 forget.add(job.id)
@@ -212,15 +397,52 @@ internal class WorkspaceJobs private constructor(
             }
         }
 
-        /** Ends the live jobs; when [died] ended on its own, Android's exit record later says why. */
-        private fun interrupt(died: WorkspaceWorker? = null) {
+        /** A missing or malformed reply settles only that job; other jobs in the batch continue. */
+        private fun settleUnusable(
+            job: Job,
+            stopped: Boolean,
+        ) {
+            val state = if (stopped) State.STOPPED else State.FAILED
+            finish(job, Status(state, finalOffset = job.output.end))
+            forget.add(job.id)
+        }
+
+        /** Suspends all of this generation's live jobs before they are reported interrupted. */
+        private fun interrupt(died: Machine? = null) {
             val ended =
                 synchronized(this@WorkspaceJobs) {
                     closing = true
                     streams.closeAll()
-                    live().onEach { finish(it, lostContact(true).copy(reason = serviceStopped)) }.map { it.id }
+                    live.onEach { finish(it, lostContact(true).copy(reason = serviceStopped)) }.map { it.id }
                 }
             if (died != null && ended.isNotEmpty()) explain(ended, died.uid, 0)
+        }
+
+        /** Ends the generation only once worker teardown is complete; false asks revocation to retry. */
+        fun kill(): Boolean {
+            fenced = true
+            val machine = worker
+            if (machine == null) {
+                val busy = synchronized(this@WorkspaceJobs) { acquiring }
+                if (busy) return false
+                end()
+                return true
+            }
+            Machines.fence(machine)
+            val complete =
+                try {
+                    machine.closeStep()
+                } catch (_: Exception) {
+                    // Teardown may still have completed before reporting a broker failure.
+                    try {
+                        machine.isClosed && machine.closeStep()
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            if (!complete) return false
+            end(machine)
+            return true
         }
 
         private fun explain(
@@ -237,20 +459,45 @@ internal class WorkspaceJobs private constructor(
         }
 
         private fun close() {
-            try {
-                worker?.close()
-            } catch (_: Exception) {
-                if (worker?.deathConfirmed == true) {
-                    interrupt()
-                } else {
-                    synchronized(this@WorkspaceJobs) { live().forEach { it.status = lostContact(false) } }
-                }
-                schedule()
+            val machine = worker
+            val abnormal =
+                synchronized(this@WorkspaceJobs) { live.isNotEmpty() || !streams.isEmpty } ||
+                    machine?.deathConfirmed == true
+            if (machine == null || !abnormal) {
+                end()
+                if (machine != null) release(machine)
                 return
             }
+            val complete =
+                try {
+                    machine.closeStep()
+                } catch (_: Exception) {
+                    if (worker?.deathConfirmed == true) {
+                        interrupt()
+                    } else {
+                        synchronized(this@WorkspaceJobs) { live.forEach { it.status = lostContact(false) } }
+                    }
+                    false
+                }
+            if (!complete) {
+                executor.schedule({ tick() }, POLL_MS, MILLISECONDS)
+                return
+            }
+            end()
+        }
+
+        private fun release(machine: Machine) {
+            try {
+                machine.releaseStep()
+            } catch (_: Exception) {
+                // Machines keeps the entry's teardown retry owner alive after a failed release.
+            }
+        }
+
+        private fun end(died: Machine? = null) {
+            interrupt(died)
             synchronized(this@WorkspaceJobs) {
-                interrupt()
-                generations.remove(workspaceId)
+                if (generations[workspaceId] === this) generations.remove(workspaceId)
                 if (generations.isEmpty()) {
                     idleUntil = SystemClock.elapsedRealtime() + IDLE_MS
                     wake.release()
@@ -258,12 +505,8 @@ internal class WorkspaceJobs private constructor(
             }
         }
 
-        private fun live(): List<Job> =
-            jobs.values.filter { it.workspaceId == workspaceId && !it.status.state.terminal }
-
-        private fun schedule() {
-            executor.schedule({ tick() }, POLL_MS, MILLISECONDS)
-        }
+        private val live: List<Job>
+            get() = jobs.values.filter { it.generation === this && !it.status.state.terminal }
     }
 
     private inner class Admission {
@@ -275,10 +518,11 @@ internal class WorkspaceJobs private constructor(
             existing: Generation?,
         ): StartCode? =
             when {
-                args.size !in 1..WorkerJobProtocol.MAX_ARGUMENTS -> StartCode.INVALID_ARGUMENT
-                !WorkerJobProtocol.valid(args, cwd) -> StartCode.INVALID_ARGUMENT
-                foreground == null -> StartCode.ACTIVATION_REQUIRED
-                existing?.closing == true || existing?.worker?.deathConfirmed == true -> StartCode.BUSY
+                args.size !in 1..MachineProtocol.MAX_ARGUMENTS -> StartCode.INVALID_ARGUMENT
+                !MachineProtocol.valid(args, cwd) -> StartCode.INVALID_ARGUMENT
+                foreground.value == null -> StartCode.ACTIVATION_REQUIRED
+                existing?.closing == true || existing?.fenced == true || existing?.worker?.deathConfirmed == true ->
+                    StartCode.BUSY
                 existing == null && generations.size >= MAX_WORKSPACES -> StartCode.BUSY
                 jobs.values.count { !it.status.state.terminal && it.workspaceId == workspaceId } >=
                     MAX_LIVE_PER_WORKSPACE -> StartCode.BUSY
@@ -310,24 +554,26 @@ internal class WorkspaceJobs private constructor(
     private val keepRunning = KeepRunningStore(context)
 
     /** The isolated workers by workspace. */
-    internal val liveWorkers: Map<String, JobWorker>
+    internal val liveWorkers: Map<String, Machine>
         @Synchronized get() = generations.mapNotNull { (id, generation) -> generation.worker?.let { id to it } }.toMap()
     private val history = context.getSharedPreferences("workspace-job-history-v3", Context.MODE_PRIVATE)
     private val jobs = linkedMapOf<String, Job>()
     private val generations = mutableMapOf<String, Generation>()
+    private val revocations = mutableMapOf<String, Revocation>()
     private val executor = ScheduledThreadPoolExecutor(MAX_WORKSPACES)
+    private val revoker =
+        ScheduledThreadPoolExecutor(MAX_WORKSPACES) { runnable -> Thread(runnable, "porthole-revoke") }
+
+    /** keepId to the claim of the retry that is scheduled but not admitted yet. Guarded by this. */
+    private val pendingRestarts = mutableMapOf<String, String?>()
+    private val restartControl = RestartControl()
     internal val restarts =
         KeepRunningRestarts(
-            keepRunning,
             executor,
-            directory = { runCatching { LocalWorkspace(context).existing(it) }.getOrNull() },
-            admit = { command, dir -> start(command.workspaceId, dir, command.argv, command.cwd, command).code },
-            untrack = { id ->
-                synchronized(this) { jobs.values.filter { it.keepId == id }.forEach { it.keepId = null } }
-            },
-            tracked = { synchronized(this) { jobs.values.mapNotNull { it.keepId }.toSet() } },
+            onSchedule = restartControl::arm,
+            onResume = restartControl::resume,
         )
-    private var foreground: WorkspaceJobService? = null
+    private val foreground = MutableStateFlow<WorkspaceJobService?>(null)
     private var idleUntil = 0L
     private val wake = JobWakeLock(context)
 
@@ -347,6 +593,14 @@ internal class WorkspaceJobs private constructor(
         saved: JSONObject,
     ): Job {
         val argv = saved.getJSONArray("argv")
+        val ownerPackage = saved.optStringOrNull("ownerPackage")
+        val ownerDigest = saved.optStringOrNull("ownerDigest")
+        val owner =
+            if (ownerPackage != null && ownerDigest != null) {
+                AppOwner(ownerPackage, ownerDigest)
+            } else {
+                null
+            }
         val job =
             Job(
                 id,
@@ -355,24 +609,27 @@ internal class WorkspaceJobs private constructor(
                 List(argv.length(), argv::getString),
                 saved.getString("cwd"),
                 saved.getLong("admitted"),
+                owner = owner,
             )
         val end = saved.optLongOrNull("end")
         val tail = saved.optString("tail").toByteArray()
         job.output.append(maxOf(0L, (end ?: tail.size.toLong()) - tail.size), tail)
         val state = saved.optString("state").takeIf { it.isNotEmpty() }?.let { State.valueOf(it) }
-        val reason = if (state == null) previousDeath(job.admittedAt) else saved.optStringOrNull("reason")
+        val reason =
+            if (state == null) {
+                runCatching { exitReason(context, Process.myUid(), job.admittedAt, Process.myPid()) }
+                    .getOrNull()
+                    ?.let(::exitReasonText)
+            } else {
+                saved.optStringOrNull("reason")
+            }
         job.status = Status(state ?: State.INTERRUPTED, saved.optIntOrNull("exit"), end, reason)
         job.restored = true
         if (state == null) history.edit { putString(id, entry(job)) }
         return job
     }
 
-    private fun previousDeath(since: Long): String? =
-        runCatching { exitReason(context, Process.myUid(), since, Process.myPid()) }
-            .getOrNull()
-            ?.let(::exitReasonText)
-
-    fun activation(): PendingIntent =
+    fun openJobs(): PendingIntent =
         PendingIntent.getActivity(
             context,
             0,
@@ -380,60 +637,306 @@ internal class WorkspaceJobs private constructor(
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    fun start(
+    /** The visible host can bring up the service and wait for its foreground notification. */
+    suspend fun startFromHost(
         workspaceId: String,
         store: File,
         argv: List<String>,
         cwd: String,
         keepRunning: Boolean = false,
     ): Start {
-        if (keepRunning && !ignoresBatteryOptimizations(context)) {
-            return Start(StartCode.BATTERY_EXEMPTION_REQUIRED)
-        }
+        val blocked =
+            when {
+                !WorkspaceJobService.notificationsEnabled(context) -> StartCode.NOTIFICATIONS_REQUIRED
+                // Restarts begin while Porthole is in the background, which only an exempt app may do.
+                keepRunning && !ignoresBatteryOptimizations(context) -> StartCode.BATTERY_EXEMPTION_REQUIRED
+                else -> null
+            }
+        if (blocked != null) return Start(blocked)
         val keep = if (keepRunning) KeepRunningCommand(UUID.randomUUID().toString(), workspaceId, argv, cwd) else null
-        return start(workspaceId, store, argv, cwd, keep)
+        val initial = withContext(Dispatchers.IO) { start(workspaceId, store, argv, cwd, keep) }
+        if (initial.code != StartCode.ACTIVATION_REQUIRED) return initial
+        if (!WorkspaceJobService.requestForeground(context, foreground)) {
+            val code =
+                if (WorkspaceJobService.notificationsEnabled(context)) {
+                    StartCode.SERVICE_UNAVAILABLE
+                } else {
+                    StartCode.NOTIFICATIONS_REQUIRED
+                }
+            return Start(code)
+        }
+        val result = withContext(Dispatchers.IO) { start(workspaceId, store, argv, cwd, keep) }
+        return if (result.code == StartCode.ACTIVATION_REQUIRED) Start(StartCode.SERVICE_UNAVAILABLE) else result
     }
 
     /**
-     * Admits one run. A [keep] that is not yet saved is saved first, so what is admitted comes back
-     * after a restart; a restart of a saved one passes it already saved.
+     * Admits one run. A new keep-running command is saved first, so what is admitted comes back
+     * after a restart; a restart of a saved one requires the entry to still exist and no live run.
      */
-    @Synchronized
-    private fun start(
+    internal fun start(
+        workspaceId: String,
+        store: File,
+        argv: List<String>,
+        cwd: String,
+        keep: KeepRunningCommand? = null,
+        owner: AppOwner? = null,
+        restart: Boolean = false,
+        claim: String? = null,
+    ): Start {
+        if (restart) {
+            val id = keep?.id ?: return Start(StartCode.STALE)
+            return restartControl.restart(id, claim, timed = claim != null)
+        }
+        synchronized(this) {
+            val args = argv.toTypedArray()
+            val existing = generations[workspaceId]
+            admission.refuseStart(workspaceId, args, cwd, existing)?.let { return Start(it) }
+            return admitLocked(workspaceId, store, argv, cwd, keep, owner, existing, fresh = keep != null)
+        }
+    }
+
+    /** Admits under the jobs lock; callers already checked the admission rules. */
+    private fun admitLocked(
         workspaceId: String,
         store: File,
         argv: List<String>,
         cwd: String,
         keep: KeepRunningCommand?,
+        owner: AppOwner?,
+        existing: Generation?,
+        fresh: Boolean,
     ): Start {
         val args = argv.toTypedArray()
-        val existing = generations[workspaceId]
-        admission.refuseStart(workspaceId, args, cwd, existing)?.let { return Start(it) }
-        val fresh = keep != null && keepRunning.get(keep.id) == null
         if (fresh && !keepRunning.save(keep!!)) return Start(StartCode.FAILED)
         val id = UUID.randomUUID().toString()
-        val job = Job(id, workspaceId, store.name, argv, cwd, System.currentTimeMillis(), keep?.id)
+        val job =
+            Job(
+                id,
+                workspaceId,
+                store.name,
+                argv,
+                cwd,
+                System.currentTimeMillis(),
+                keep?.id,
+                owner ?: keep?.owner,
+            )
         job.argv = args
         if (!admission.recordAdmission(job)) {
             if (fresh) keepRunning.remove(keep!!.id)
             return Start(StartCode.FAILED)
         }
         if (keep != null) jobs.values.filter { it.keepId == keep.id }.forEach { it.keepId = null }
+        val generation = existing ?: Generation(workspaceId, store)
+        job.generation = generation
         jobs[id] = job
         wake.keep()
         if (existing == null) {
-            val generation = Generation(workspaceId, store)
             generations[workspaceId] = generation
             executor.execute { generation.tick() }
         }
-        return Start(StartCode.ACCEPTED, id)
+        return Start(StartCode.ACCEPTED, id, keep?.id)
     }
 
-    @Synchronized
-    fun isActive(): Boolean = foreground != null
+    /** Timed retries and service resumes: all pending-claim and admission rules under one lock. */
+    private inner class RestartControl {
+        /** Arms [id]'s retry after [upMs]; [claim] is the terminal run (null for a deferred resume). */
+        fun arm(
+            id: String,
+            upMs: Long,
+            claim: String?,
+        ) {
+            synchronized(this@WorkspaceJobs) {
+                val command = keepRunning.get(id)
+                if (command == null) {
+                    pendingRestarts.remove(id)
+                    return
+                }
+                val delay = KeepRunningBackoff.next(command.delayMs, upMs)
+                // Null when the entry was stopped; a failed commit still arms the retry.
+                if (keepRunning.updateDelay(id, delay) == null) {
+                    pendingRestarts.remove(id)
+                    return
+                }
+                pendingRestarts[id] = claim
+                // shortcut: a plain timer, so a restart is late while the CPU sleeps; upgrade to AlarmManager if that shows up.
+                executor.schedule({ restart(id, claim, timed = true) }, delay, MILLISECONDS)
+            }
+        }
+
+        /** The service came up: start each saved command without a pending retry, after sweeping owners. */
+        fun resume() {
+            AppWorkspaces.get(context).owners()
+            val saved =
+                synchronized(this@WorkspaceJobs) {
+                    val commands = keepRunning.all()
+                    pendingRestarts.keys.retainAll(commands.mapTo(mutableSetOf()) { it.id })
+                    commands.map { it.id }
+                }
+            for (id in saved) restart(id, null, timed = false)
+        }
+
+        /**
+         * One timed ([timed]) or resumed restart, decided atomically under the registry → jobs
+         * lock order Detach uses: the saved entry, its owner, live runs and the pending claim are
+         * checked together, and the claim is cleared or handed to a new timer with the decision.
+         */
+        fun restart(
+            id: String,
+            claim: String?,
+            timed: Boolean,
+        ): Start =
+            AppWorkspaces.get(context).underRegistry { owned ->
+                synchronized(this@WorkspaceJobs) { restartLocked(id, claim, timed, owned) }
+            }
+
+        private fun restartLocked(
+            id: String,
+            claim: String?,
+            timed: Boolean,
+            owned: (String, AppOwner?) -> Boolean,
+        ): Start {
+            val command = keepRunning.get(id)
+            if (command == null || !owned(command.workspaceId, command.owner)) {
+                if (command == null) pendingRestarts.remove(id) else discard(id)
+                return Start(StartCode.STALE)
+            }
+            if (claimBlocked(id, claim, timed)) return Start(StartCode.STALE)
+            return admitRestart(id, claim, command)
+        }
+
+        private fun claimBlocked(
+            id: String,
+            claim: String?,
+            timed: Boolean,
+        ): Boolean {
+            val pending = pendingRestarts[id]
+            val hasPending = pendingRestarts.containsKey(id)
+            return when {
+                timed && (!hasPending || pending != claim) -> true
+                !timed && hasPending -> true
+                jobs.values.any { it.keepId == id && !it.status.state.terminal } -> {
+                    if (hasPending) pendingRestarts.remove(id)
+                    true
+                }
+                else -> false
+            }
+        }
+
+        private fun admitRestart(
+            id: String,
+            claim: String?,
+            command: KeepRunningCommand,
+        ): Start {
+            val dir = runCatching { LocalWorkspace(context).existing(command.workspaceId) }.getOrNull()
+            val result =
+                if (dir == null) {
+                    discard(id)
+                    Start(StartCode.STALE)
+                } else {
+                    val existing = generations[command.workspaceId]
+                    val refused =
+                        admission.refuseStart(
+                            command.workspaceId,
+                            command.argv.toTypedArray(),
+                            command.cwd,
+                            existing,
+                        )
+                    if (refused != null) {
+                        Start(refused)
+                    } else {
+                        admitLocked(
+                            command.workspaceId,
+                            dir,
+                            command.argv,
+                            command.cwd,
+                            command,
+                            command.owner,
+                            existing,
+                            fresh = false,
+                        )
+                    }
+                }
+            finish(id, claim, result.code)
+            return result
+        }
+
+        private fun discard(id: String) {
+            keepRunning.remove(id)
+            pendingRestarts.remove(id)
+        }
+
+        private fun finish(
+            id: String,
+            claim: String?,
+            code: StartCode,
+        ) {
+            when (code) {
+                StartCode.ACCEPTED,
+                StartCode.STALE,
+                -> pendingRestarts.remove(id)
+                StartCode.INVALID_ARGUMENT -> discard(id)
+                StartCode.ACTIVATION_REQUIRED -> {
+                    // No foreground service: the service's next start resumes it.
+                    jobs.values.filter { it.keepId == id }.forEach { it.keepId = null }
+                    pendingRestarts.remove(id)
+                }
+                else -> arm(id, 0, claim)
+            }
+        }
+    }
+
+    val isActive: Boolean get() = foreground.value != null
 
     /** Streams to the guest ports of the workspaces' running machines. */
     inner class Ports {
+        /**
+         * Reserves a stream to the guest's loopback [port] under the jobs lock without blocking
+         * on the worker; the caller connects it outside the registry and jobs locks.
+         */
+        fun reserve(
+            workspaceId: String,
+            port: Int,
+        ): Reserved {
+            // Reserved under the lock that decides closing, so the machine cannot close under the stream.
+            val (worker, streams, ends) =
+                synchronized(this@WorkspaceJobs) {
+                    val generation = generations[workspaceId]?.takeIf { !it.closing && !it.fenced }
+                    val worker = generation?.worker?.takeIf { !it.deathConfirmed && !it.closing }
+                    if (generation == null || worker == null || port !in 1..WorkspacePortUri.MAX_PORT) {
+                        throw FileNotFoundException("The workspace has no running machine or the port is invalid")
+                    }
+                    Triple(worker, generation.streams, generation.streams.reserve())
+                }
+            return Reserved(worker, streams, ends, port)
+        }
+
+        /** A stream reserved under the lock; [connect] blocks on the worker. */
+        inner class Reserved(
+            private val worker: Machine,
+            private val streams: WorkspacePortStreams,
+            private val ends: WorkspaceRelay.Ends,
+            private val port: Int,
+        ) {
+            private var consumed = false
+
+            fun connect(): ParcelFileDescriptor {
+                synchronized(this) {
+                    check(!consumed) { "Workspace stream is already closed" }
+                    consumed = true
+                }
+                return streams.connect(ends, worker, port)
+            }
+
+            /** Releases the reservation when it will not be connected. */
+            fun close() {
+                synchronized(this) {
+                    if (consumed) return
+                    consumed = true
+                }
+                streams.cancel(ends)
+            }
+        }
+
         /**
          * A stream to the guest's loopback [port] in the workspace's running machine, which any
          * command may have started. It ends with the listener, the commands or the machine, and
@@ -442,19 +945,7 @@ internal class WorkspaceJobs private constructor(
         fun open(
             workspaceId: String,
             port: Int,
-        ): ParcelFileDescriptor {
-            // Reserved under the lock that decides closing, so the machine cannot close under the stream.
-            val (worker, streams, ends) =
-                synchronized(this@WorkspaceJobs) {
-                    val generation = generations[workspaceId]?.takeIf { !it.closing }
-                    val worker = generation?.worker?.takeIf { !it.deathConfirmed }
-                    if (generation == null || worker == null || port !in 1..WorkspacePortUri.MAX_PORT) {
-                        throw FileNotFoundException("The workspace has no running machine or the port is invalid")
-                    }
-                    Triple(worker, generation.streams, generation.streams.reserve())
-                }
-            return streams.connect(ends, worker, port)
-        }
+        ): ParcelFileDescriptor = reserve(workspaceId, port).connect()
     }
 
     val ports = Ports()
@@ -470,19 +961,209 @@ internal class WorkspaceJobs private constructor(
                     tail(it),
                     it.status.state.terminal && it.command.isNotEmpty(),
                     it.keepId != null,
+                    it.owner,
                 )
             }.asReversed()
 
+    /** App-owner access to commands and workspace revocation. */
+    inner class AppCommands {
+        /**
+         * Starts a command for an app owner, activating the foreground service first when needed.
+         * Ownership is checked and the command admitted together under the registry lock.
+         */
+        suspend fun startFromApp(
+            workspaceId: String,
+            store: File,
+            argv: List<String>,
+            cwd: String,
+            keepRunning: Boolean,
+            caller: AppCaller,
+        ): Start {
+            if (!WorkspaceJobService.notificationsEnabled(context)) return Start(StartCode.NOTIFICATIONS_REQUIRED)
+            if (keepRunning && !ignoresBatteryOptimizations(context)) {
+                return Start(StartCode.BATTERY_EXEMPTION_REQUIRED)
+            }
+            val keep =
+                if (keepRunning) {
+                    KeepRunningCommand(UUID.randomUUID().toString(), workspaceId, argv, cwd, owner = caller.owner())
+                } else {
+                    null
+                }
+            val ownedStart = {
+                AppWorkspaces.get(context).underRegistry { owned ->
+                    if (!owned(workspaceId, caller.owner())) {
+                        Start(StartCode.NOT_GRANTED)
+                    } else {
+                        start(workspaceId, store, argv, cwd, keep, caller.owner())
+                    }
+                }
+            }
+            val initial = withContext(Dispatchers.IO) { ownedStart() }
+            val result =
+                if (initial.code == StartCode.ACTIVATION_REQUIRED) {
+                    if (!activateForeground()) return Start(StartCode.SERVICE_UNAVAILABLE)
+                    withContext(Dispatchers.IO) { ownedStart() }
+                } else {
+                    initial
+                }
+            return if (result.code == StartCode.ACTIVATION_REQUIRED) Start(StartCode.SERVICE_UNAVAILABLE) else result
+        }
+
+        /** Brings up the foreground service from a visible Porthole surface; false when it cannot start. */
+        suspend fun activateForeground(): Boolean {
+            if (foreground.value != null) return true
+            if (!WorkspaceJobService.notificationsEnabled(context)) return false
+            return WorkspaceJobService.requestForeground(context, foreground)
+        }
+
+        /** Finds a command by id or stable keep-running id across all workspaces. */
+        fun locateCommand(id: String): Located? =
+            synchronized(this@WorkspaceJobs) {
+                jobs[id]?.let { Located(it.workspaceId, it.owner) }
+                    ?: jobs.values.lastOrNull { it.keepId == id }?.let { Located(it.workspaceId, it.owner) }
+                    ?: keepRunning.get(id)?.let { Located(it.workspaceId, it.owner) }
+            }
+
+        /** Reads an owner's command; null when the command is unknown or not that app's. */
+        fun readCommand(
+            owner: AppOwner,
+            id: String,
+            offset: Long,
+        ): CommandRead? =
+            synchronized(this@WorkspaceJobs) {
+                val job = if (offset < 0) null else ownedJobLocked(owner, id)
+                job?.let {
+                    val slice = it.output.read(offset, MachineProtocol.CHUNK)
+                    val exitCode = if (it.status.state == State.EXITED) it.status.exitCode else null
+                    CommandRead(it.status.state, slice.offset, slice.bytes, exitCode)
+                }
+            }
+
+        /** Stops an owner's command and clears its keep running; null when not that app's. */
+        fun stopCommand(
+            owner: AppOwner,
+            id: String,
+        ): State? =
+            synchronized(this@WorkspaceJobs) {
+                val job = ownedJobLocked(owner, id)
+                if (job != null) {
+                    job.keepId?.let {
+                        keepRunning.remove(it)
+                        pendingRestarts.remove(it)
+                    }
+                    job.keepId = null
+                    job.requestStop()
+                    job.status.state
+                } else {
+                    val saved = keepRunning.get(id)?.takeIf { it.owner == owner } ?: return null
+                    keepRunning.remove(saved.id)
+                    pendingRestarts.remove(saved.id)
+                    State.STOPPED
+                }
+            }
+
+        fun liveCommandIds(
+            workspaceId: String,
+            owner: AppOwner,
+        ): List<String> =
+            synchronized(this@WorkspaceJobs) {
+                jobs.values
+                    .filter { it.workspaceId == workspaceId && it.owner == owner && !it.status.state.terminal }
+                    .map { it.keepId ?: it.id }
+                    .distinct()
+            }
+
+        fun keepRunningCommandIds(
+            workspaceId: String,
+            owner: AppOwner,
+        ): List<String> =
+            keepRunning
+                .all()
+                .filter { it.workspaceId == workspaceId && it.owner == owner }
+                .map { it.id }
+
+        /**
+         * Stops commands in a workspace and closes its streams: all of them when [owner] is null
+         * (owner gone or delete), otherwise only that owner's (Detach). A revoked launch that is
+         * not confirmed spawned ends by killing its machine generation off the locks.
+         */
+        fun stopWorkspace(
+            workspaceId: String,
+            owner: AppOwner? = null,
+        ): Revocation? {
+            val revocation =
+                synchronized(this@WorkspaceJobs) {
+                    keepRunning
+                        .all()
+                        .filter { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
+                        .forEach {
+                            keepRunning.remove(it.id)
+                            pendingRestarts.remove(it.id)
+                        }
+                    val owned =
+                        jobs.values.filter { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
+                    owned.forEach { it.keepId = null }
+                    owned.filter { !it.status.state.terminal }.forEach { it.requestStop() }
+                    val uncertain =
+                        owned
+                            .filter { !it.status.state.terminal && it.launch == Launch.UNCERTAIN }
+                            .mapNotNull { it.generation }
+                            .distinct()
+                    generations[workspaceId]?.streams?.closeAll()
+                    if (uncertain.isEmpty()) {
+                        revocations[workspaceId]
+                    } else {
+                        val shared = revocations.getOrPut(workspaceId) { Revocation(workspaceId) }
+                        uncertain.forEach { generation ->
+                            generation.fenced = true
+                            generation.worker?.let { Machines.fence(it) }
+                            shared.addKill(generation) { generation.kill() }
+                        }
+                        shared
+                    }
+                }
+            revocation?.start()
+            return revocation
+        }
+
+        /** Joins the workspace's shared revocation; Detach is the only caller that waits. */
+        fun awaitRevocation(
+            workspaceId: String,
+            timeoutMs: Long,
+        ): Boolean {
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            while (true) {
+                val revocation = synchronized(this@WorkspaceJobs) { revocations[workspaceId] } ?: return true
+                if (Looper.myLooper() == Looper.getMainLooper()) return false
+                revocation.start()
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) return false
+                if (!revocation.await(remaining)) return false
+            }
+        }
+
+        private fun ownedJobLocked(
+            owner: AppOwner,
+            id: String,
+        ): Job? =
+            jobs[id]?.takeIf { it.owner == owner }
+                ?: jobs.values.lastOrNull { it.owner == owner && it.keepId == id }
+    }
+
+    internal val appCommands = AppCommands()
+
     /** Starts a finished or interrupted job's command again in the same workspace and directory. */
-    fun runAgain(jobId: String): Start {
-        val job = synchronized(this) { jobs[jobId] } ?: return Start(StartCode.INVALID_ARGUMENT)
+    suspend fun runAgain(jobId: String): Start {
+        val job =
+            synchronized(this) { jobs[jobId]?.takeIf { it.status.state.terminal } }
+                ?: return Start(StartCode.INVALID_ARGUMENT)
         val store =
             try {
-                LocalWorkspace(context).existing(job.workspaceId)
+                withContext(Dispatchers.IO) { LocalWorkspace(context).existing(job.workspaceId) }
             } catch (_: IllegalStateException) {
                 return Start(StartCode.FAILED)
             }
-        return start(job.workspaceId, store, job.command, job.cwd)
+        return startFromHost(job.workspaceId, store, job.command, job.cwd)
     }
 
     /** The last [SHOWN_TAIL] retained bytes; a split UTF-8 sequence at the start decodes as U+FFFD. */
@@ -496,32 +1177,34 @@ internal class WorkspaceJobs private constructor(
     fun stopFromHost(jobId: String) {
         val job = jobs[jobId] ?: return
         // Stopping is the only thing that ends keep running; clear it before the run can end and restart.
-        job.keepId?.let(keepRunning::remove)
+        job.keepId?.let {
+            keepRunning.remove(it)
+            pendingRestarts.remove(it)
+        }
         job.keepId = null
         job.requestStop()
     }
 
     @Synchronized
     fun foregroundStarted(service: WorkspaceJobService) {
-        foreground = service
         serviceStopped = null
         idleUntil = SystemClock.elapsedRealtime() + IDLE_MS
+        foreground.value = service
     }
 
     @Synchronized
     fun stopWhenIdle(service: WorkspaceJobService) {
         val idle = generations.isEmpty() && SystemClock.elapsedRealtime() >= idleUntil
         // Waiting out a restart's backoff keeps the service up, so the command comes back.
-        if (foreground == service && idle && keepRunning.all().isEmpty()) {
-            foreground = null
-            if (!service.stopSelfResult(service.latestStartId)) foreground = service
+        if (foreground.value == service && idle && keepRunning.all().isEmpty()) {
+            if (service.stopSelfResult(service.latestStartId)) foreground.value = null
         }
     }
 
     @Synchronized
     fun foregroundDestroyed(service: WorkspaceJobService) {
-        if (foreground != service) return
-        foreground = null
+        if (foreground.value != service) return
+        foreground.value = null
         // The service only stops itself once idle, so live jobs mean Android stopped it.
         if (generations.isNotEmpty()) serviceStopped = SERVICE_STOPPED
         generations.values.forEach { it.closing = true }
@@ -539,9 +1222,14 @@ internal class WorkspaceJobs private constructor(
     ) {
         job.argv = null
         job.status = status
+        job.generation = null
         history.edit { putString(job.id, entry(job)) }
         job.keepId?.takeUnless { job.stop }?.let {
-            restarts.schedule(it, SystemClock.elapsedRealtime() - job.startedAt)
+            restarts.schedule(
+                it,
+                SystemClock.elapsedRealtime() - job.startedAt,
+                job.id,
+            )
         }
     }
 
@@ -564,7 +1252,12 @@ internal class WorkspaceJobs private constructor(
             .put("exit", job.status.exitCode ?: JSONObject.NULL)
             .put("end", job.status.finalOffset ?: JSONObject.NULL)
             .put("reason", job.status.reason ?: JSONObject.NULL)
-            .put("tail", tail(job))
+            .apply {
+                job.owner?.let {
+                    put("ownerPackage", it.packageName)
+                    put("ownerDigest", it.certDigest)
+                }
+            }.put("tail", tail(job))
             .toString()
 
     companion object {
@@ -599,6 +1292,14 @@ internal class WorkspaceJobs private constructor(
             "Android stopped Porthole's background jobs. Allow background running to keep them going."
         private const val EXIT_LOOKUPS = 10
         private const val EXIT_LOOKUP_MS = 200L
+        private const val KILL_RETRY_MS = 250L
+        private val VALID_STATES =
+            setOf(
+                MachineProtocol.LIVE,
+                MachineProtocol.EXITED,
+                MachineProtocol.STOPPED,
+                MachineProtocol.LAUNCH_FAILED,
+            )
 
         private fun JSONObject.optLongOrNull(key: String): Long? = if (isNull(key)) null else getLong(key)
 

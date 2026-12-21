@@ -2,6 +2,7 @@
 
 package io.github.mthli.appine
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -51,6 +53,7 @@ internal fun EntryRow(
     onClick: () -> Unit,
     supporting: String? = null,
     enabled: Boolean = true,
+    badgeIcon: ImageBitmap? = null,
     trailing: @Composable () -> Unit = { Chevron() },
 ) {
     Row(
@@ -67,6 +70,7 @@ internal fun EntryRow(
             text = badge,
             container = badgeContainer,
             content = badgeContent,
+            icon = badgeIcon,
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -106,6 +110,7 @@ private fun InitialBadge(
     text: String,
     container: Color,
     content: Color,
+    icon: ImageBitmap? = null,
 ) {
     Surface(
         modifier = Modifier.size(40.dp).clearAndSetSemantics {},
@@ -114,7 +119,11 @@ private fun InitialBadge(
         contentColor = content,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            if (icon != null) {
+                Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(32.dp))
+            } else {
+                Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            }
         }
     }
 }

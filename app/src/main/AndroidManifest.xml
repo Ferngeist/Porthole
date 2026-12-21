@@ -11,6 +11,16 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Owner checks resolve any client app by package name and signing certificate. -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <uses-permission android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
+
+    <permission
+        android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE"
+        android:protectionLevel="normal" />
 
     <application
         android:allowBackup="false"
@@ -29,6 +39,11 @@
             </intent-filter>
         </activity>
         <activity android:name=".WorkspaceJobActivity" android:exported="false" />
+        <activity
+            android:name=".WorkspaceActivationActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <receiver android:name=".KeepRunningBootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -46,8 +61,18 @@
             android:name=".AppineWorkerService"
             android:exported="false"
             android:isolatedProcess="true" />
-        <!-- Exported by profileinstaller (DUMP-guarded, for shell-installed profiles); the launcher is the only
-             export. The library is runtime-only, so lint cannot resolve the class it names. -->
+        <activity
+            android:name=".servicehost.WorkspaceApprovalActivity"
+            android:excludeFromRecents="true"
+            android:exported="false" />
+        <provider
+            android:name=".servicehost.WorkspaceApiProvider"
+            android:authorities="com.tamimarafat.porthole.discovery"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:permission="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
+        <!-- Remove the DUMP-guarded profile installer export. The library is runtime-only,
+             so lint cannot resolve the class it names. -->
         <receiver
             android:name="androidx.profileinstaller.ProfileInstallReceiver"
             tools:ignore="MissingClass"

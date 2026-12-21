@@ -51,13 +51,10 @@ phone.
 
 ## Known limits
 
-- Commands run as `nobody` today (`spawn_workspace_job`), not root as the design's Machine section
-  says, so `apk add` and anything else that needs root fails whatever the network switch says. The
-  network itself works for `nslookup`, `wget https://` and other unprivileged tools.
 - Socket options set before the move are lost, except the two timeouts; after it only `TCP_NODELAY`
   and the timeouts are accepted.
 - A second `connect` on a moved datagram socket returns `EISCONN`.
 - DNS over TCP to the stub is refused; answers longer than 512 bytes are not truncated.
 - An IPv6 datagram socket sending to a v4-mapped address gets an IPv4 host socket: untested.
-- Emulator networks have no IPv6 route, so resolvers that try IPv6 first (busybox `wget`) fail
-  there; that is the emulator, not the broker.
+- Emulator networks have no IPv6 route, so resolvers that try IPv6 first (busybox `wget`, and
+  `apk` on its first fetch in a workspace) fail there; that is the emulator, not the broker.

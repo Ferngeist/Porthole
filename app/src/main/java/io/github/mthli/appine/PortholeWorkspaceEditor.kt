@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -66,6 +67,7 @@ internal fun WorkspaceEditor(
     onKeepRunningChange: (Boolean) -> Unit,
     onNetworkChange: (Boolean) -> Unit,
     onRun: () -> Unit,
+    onDetach: () -> Unit,
 ) {
     var showDiscardDialog by rememberSaveable(workspace.name) { mutableStateOf(false) }
     val requestClose = {
@@ -112,6 +114,7 @@ internal fun WorkspaceEditor(
         },
     ) { padding ->
         ScreenColumn(padding) {
+            workspace.owner?.let { OwnerCard(it, onDetach) }
             AlpineCard(
                 alpine = workspace.alpine,
                 onCheck = onCheck,
@@ -157,6 +160,40 @@ internal fun WorkspaceEditor(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun OwnerCard(
+    owner: AppWorkspaces.OwnerInfo,
+    onDetach: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Owner", style = MaterialTheme.typography.titleMedium)
+            Text(owner.label, style = MaterialTheme.typography.titleSmall)
+            Text(
+                "${owner.owner.packageName} · key ${owner.key}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "This app can run commands and connect to ports in this workspace. Detaching stops its " +
+                    "commands and closes its connections.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = onDetach, modifier = Modifier.testTag("detach")) {
+                Text("Detach")
+            }
+        }
     }
 }
 
@@ -296,13 +333,17 @@ private fun RunCard(
         ) {
             Text("Run")
         }
-        workspace.runMessage?.let { message ->
-            Text(
-                message,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (workspace.jobNotificationsRequired) {
+            JobNotificationGuidance(onPermissionGrant = onRun)
+        } else {
+            workspace.runMessage?.let { message ->
+                Text(
+                    message,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

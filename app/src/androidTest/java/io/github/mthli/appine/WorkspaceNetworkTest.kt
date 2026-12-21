@@ -6,6 +6,7 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +15,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
@@ -44,7 +47,7 @@ class WorkspaceNetworkTest {
             jobs.stopFromHost(it.jobId)
         }
         await("workspace worker to release its store") {
-            runCatching { WorkspaceWorker.whileIdle(store) { store.deleteRecursively() } }.getOrDefault(false)
+            runCatching { Machines.whileIdle(store) { store.deleteRecursively() } }.getOrDefault(false)
         }
     }
 
@@ -75,6 +78,28 @@ class WorkspaceNetworkTest {
             // 10.0.2.2 is the emulator's host, 192.168.1.1 a typical router: the user's own networks.
             val job = finish(start(FETCH_LOCAL))
             assertEquals(job.output, 4, Regex("Network unreachable").findAll(job.output).count())
+        }
+
+    @Test
+    fun withNetworkOnCommandsAreRootAndApkAddSucceeds() =
+        withApp { viewModel ->
+            setNetwork(viewModel, true)
+            // The emulator has no IPv6 route and apk tries the AAAA answer first; pin the CDN's
+            // IPv4 address so this covers root, TLS and apk rather than the emulator network.
+            val cdn =
+                InetAddress
+                    .getAllByName("dl-cdn.alpinelinux.org")
+                    .filterIsInstance<Inet4Address>()
+                    .first()
+                    .hostAddress
+            val script =
+                "echo '$cdn dl-cdn.alpinelinux.org' >> /etc/hosts; " +
+                    "id -u; apk add --no-cache tzdata && test -f /usr/share/zoneinfo/UTC && echo apk-ok"
+            val job = finish(start(script))
+            assertEquals(job.output, WorkspaceJobs.State.EXITED, job.status.state)
+            assertEquals(job.output, 0, job.status.exitCode)
+            assertTrue(job.output, job.output.startsWith("0\n"))
+            assertTrue(job.output, "apk-ok" in job.output)
         }
 
     @Test
@@ -115,7 +140,7 @@ class WorkspaceNetworkTest {
     private fun row(id: String): WorkspaceJobs.Row = jobs.list().single { it.jobId == id }
 
     private fun start(script: String): String {
-        val start = jobs.start(workspace, store, listOf("sh", "-c", script), "")
+        val start = runBlocking { jobs.startFromHost(workspace, store, listOf("sh", "-c", script), "") }
         assertEquals(WorkspaceJobs.StartCode.ACCEPTED, start.code)
         return checkNotNull(start.jobId)
     }

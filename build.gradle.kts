@@ -3,6 +3,7 @@ import org.jlleitschuh.gradle.ktlint.KtlintExtension
 
 plugins {
     id("com.android.application") version "9.4.1" apply false
+    id("com.android.library") version "9.4.1" apply false
     // AGP 9's built-in Kotlin is 2.2.10; the Compose compiler plugin must match it.
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10" apply false
     id("dev.detekt") version "2.0.0-alpha.6" apply false

@@ -42,4 +42,18 @@ class KeepRunningTest {
     fun anUnreadableSavedEntryIsDroppedRatherThanCrashingStartup() {
         assertNull(KeepRunningCommand.decode("not a saved command"))
     }
+
+    @Test
+    fun savedCommandKeepsItsAppOwner() {
+        val owner = AppOwner("com.example.gateway", "ab".repeat(32))
+        val saved =
+            KeepRunningCommand(
+                id = "k-2",
+                workspaceId = "gateway",
+                argv = listOf("/bin/sh", "-c", "echo up"),
+                cwd = "",
+                owner = owner,
+            )
+        assertEquals(saved, KeepRunningCommand.decode(saved.encode()))
+    }
 }

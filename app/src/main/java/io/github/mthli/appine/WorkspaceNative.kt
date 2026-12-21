@@ -9,7 +9,9 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 
 private const val SERVER_SHUTDOWN_TIMEOUT_MS = 15_000L
 
@@ -160,7 +162,11 @@ internal object WorkspaceNative {
         private val hostSockets = ParcelFileDescriptor.createSocketPair()
         private val hostPeer = hostSockets[1]
         private val peer = sockets[1]
+
+        @Volatile
         private var socketClosed = false
+        private val endpointLock = ReentrantLock()
+        private val commandLock = ReentrantLock()
 
         @Volatile private var hostStopped = false
 
@@ -180,39 +186,39 @@ internal object WorkspaceNative {
 
         val endpoint: IBinder =
             object : Binder() {
-                @Synchronized
                 override fun onTransact(
                     code: Int,
                     data: Parcel,
                     reply: Parcel?,
                     flags: Int,
-                ): Boolean {
-                    if (code != IBinder.FIRST_CALL_TRANSACTION || reply == null) {
-                        return super.onTransact(code, data, reply, flags)
-                    }
-                    if (!accepting.get() || Binder.getCallingUid() != uid || !worker.isBinderAlive) {
-                        throw SecurityException("Not the live workspace worker")
-                    }
-                    data.enforceInterface(DESCRIPTOR)
-                    val bytes = readFrame(data)
-                    val result =
-                        data.readTypedObject(ParcelFileDescriptor.CREATOR).use {
-                            require(data.dataAvail() == 0) { "Unexpected workspace request data" }
-                            try {
-                                relay(peer.fd, bytes, it?.fd ?: -1)
-                            } catch (error: IOException) {
-                                revoke()
-                                throw IllegalStateException("Workspace storage relay failed", error)
-                            }
+                ): Boolean =
+                    endpointLock.withLock {
+                        if (code != IBinder.FIRST_CALL_TRANSACTION || reply == null) {
+                            return@withLock super.onTransact(code, data, reply, flags)
                         }
-                    (if (result.fd >= 0) ParcelFileDescriptor.adoptFd(result.fd) else null).use {
-                        check(result.data.size <= MAX_FRAME)
-                        reply.writeNoException()
-                        reply.writeByteArray(result.data)
-                        reply.writeTypedObject(it, 0)
+                        if (!accepting.get() || Binder.getCallingUid() != uid || !worker.isBinderAlive) {
+                            throw SecurityException("Not the live workspace worker")
+                        }
+                        data.enforceInterface(DESCRIPTOR)
+                        val bytes = readFrame(data)
+                        val result =
+                            data.readTypedObject(ParcelFileDescriptor.CREATOR).use {
+                                require(data.dataAvail() == 0) { "Unexpected workspace request data" }
+                                try {
+                                    relay(peer.fd, bytes, it?.fd ?: -1)
+                                } catch (error: IOException) {
+                                    revoke()
+                                    throw IllegalStateException("Workspace storage relay failed", error)
+                                }
+                            }
+                        (if (result.fd >= 0) ParcelFileDescriptor.adoptFd(result.fd) else null).use {
+                            check(result.data.size <= MAX_FRAME)
+                            reply.writeNoException()
+                            reply.writeByteArray(result.data)
+                            reply.writeTypedObject(it, 0)
+                        }
+                        true
                     }
-                    return true
-                }
             }
 
         fun revoke() {
@@ -233,35 +239,69 @@ internal object WorkspaceNative {
                 }
             }
 
-        @Synchronized
         fun fileCommand(
             data: ByteArray,
             stagedFd: Int,
-        ): ByteArray {
-            if (!accepting.get() || !worker.isBinderAlive || hostStopped) throw IOException("Workspace unavailable")
+        ): ByteArray =
+            commandLock.withLock {
+                if (!accepting.get() || !worker.isBinderAlive || hostStopped) {
+                    throw IOException("Workspace unavailable")
+                }
+                try {
+                    relayFile(hostPeer.fd, data, stagedFd)
+                } catch (error: IOException) {
+                    stopHostCalls()
+                    throw error
+                }
+            }
+
+        fun join() {
+            check(!worker.isBinderAlive)
+            check(closeSockets(blocking = true))
+            server.join(SERVER_SHUTDOWN_TIMEOUT_MS)
+            check(!server.isAlive) { "Workspace storage did not close" }
+        }
+
+        /** Closes sockets without waiting for relays and reports whether the server thread exited. */
+        fun joinReady(): Boolean {
+            check(!worker.isBinderAlive)
+            return closeSockets(blocking = false) && !server.isAlive
+        }
+
+        private fun closeSockets(blocking: Boolean): Boolean {
+            if (socketClosed) return true
+            // Wake a relay before acquiring its monitor, but only after the worker has died.
             try {
-                return relayFile(hostPeer.fd, data, stagedFd)
-            } catch (error: IOException) {
-                stopHostCalls()
-                throw error
+                Os.shutdown(peer.fileDescriptor, OsConstants.SHUT_RDWR)
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.ENOTCONN) throw error
+            }
+            if (!lockSockets(blocking)) return false
+            try {
+                if (!socketClosed) {
+                    peer.close()
+                    synchronized(hostPeer) { hostPeer.close() }
+                    socketClosed = true
+                }
+                return true
+            } finally {
+                commandLock.unlock()
+                endpointLock.unlock()
             }
         }
 
-        fun join() {
-            // Wake a relay before acquiring its monitor, but only after the worker has died.
-            check(!worker.isBinderAlive)
-            if (!socketClosed) {
-                try {
-                    Os.shutdown(peer.fileDescriptor, OsConstants.SHUT_RDWR)
-                } catch (error: ErrnoException) {
-                    if (error.errno != OsConstants.ENOTCONN) throw error
-                }
-                synchronized(endpoint) { peer.close() }
-                synchronized(this) { synchronized(hostPeer) { hostPeer.close() } }
-                socketClosed = true
+        private fun lockSockets(blocking: Boolean): Boolean {
+            if (blocking) {
+                endpointLock.lock()
+                commandLock.lock()
+                return true
             }
-            server.join(SERVER_SHUTDOWN_TIMEOUT_MS)
-            check(!server.isAlive) { "Workspace storage did not close" }
+            if (!endpointLock.tryLock()) return false
+            if (!commandLock.tryLock()) {
+                endpointLock.unlock()
+                return false
+            }
+            return true
         }
 
         fun checkFailure() {

@@ -39,6 +39,8 @@ class MemoryPool(
             ceiling: Long,
             held: Long,
             free: Long,
-        ): Long = (held + maxOf(free, MIN_HEADROOM)).coerceAtMost(ceiling)
+        ): Long = (held + headroom(free)).coerceAtMost(ceiling)
+
+        private fun headroom(free: Long) = maxOf(free, MIN_HEADROOM)
     }
 }

@@ -10,12 +10,12 @@ class WorkspaceJobLifecycleTest {
     @Test
     fun appliesArgvLimitsToUtf8BytesAndRejectsEscapingCwd() {
         val exact = "😀".repeat(1024)
-        assertTrue(WorkerJobProtocol.valid(arrayOf("echo", exact), "folder/."))
-        assertFalse(WorkerJobProtocol.valid(arrayOf("echo", exact + "a"), "."))
-        assertFalse(WorkerJobProtocol.valid(arrayOf("echo", "\uD800"), "."))
-        assertFalse(WorkerJobProtocol.valid(arrayOf("echo", "a\u0000b"), "."))
-        assertFalse(WorkerJobProtocol.valid(arrayOf("echo"), "folder/../outside"))
-        assertFalse(WorkerJobProtocol.valid(arrayOf("echo"), "/tmp"))
+        assertTrue(MachineProtocol.valid(arrayOf("echo", exact), "folder/."))
+        assertFalse(MachineProtocol.valid(arrayOf("echo", exact + "a"), "."))
+        assertFalse(MachineProtocol.valid(arrayOf("echo", "\uD800"), "."))
+        assertFalse(MachineProtocol.valid(arrayOf("echo", "a\u0000b"), "."))
+        assertFalse(MachineProtocol.valid(arrayOf("echo"), "folder/../outside"))
+        assertFalse(MachineProtocol.valid(arrayOf("echo"), "/tmp"))
     }
 
     @Test
