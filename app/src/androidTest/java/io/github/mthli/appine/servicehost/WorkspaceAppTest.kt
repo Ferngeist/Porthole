@@ -9,7 +9,9 @@ import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.tamimarafat.porthole.api.WorkspaceApi
 import io.github.mthli.appine.AppOwner
@@ -297,7 +299,27 @@ class WorkspaceAppTest {
     }
 
     private fun UiDevice.clickText(text: String) {
-        val node = wait(Until.findObject(By.text(text)), UI_TIMEOUT)
+        val selector = By.text(text)
+
+        fun poll(ms: Long): UiObject2? {
+            val deadline = SystemClock.elapsedRealtime() + ms
+            while (SystemClock.elapsedRealtime() < deadline) {
+                runCatching { findObjects(selector).lastOrNull() }.getOrNull()?.let { return it }
+                SystemClock.sleep(50)
+            }
+            return null
+        }
+        var node = poll(2_000)
+        if (node == null) {
+            repeat(6) {
+                if (node == null) {
+                    runCatching { findObject(By.scrollable(true))?.scroll(Direction.DOWN, 0.5f) }
+                    SystemClock.sleep(200)
+                    node = poll(800)
+                }
+            }
+        }
+        if (node == null) node = poll(UI_TIMEOUT)
         checkNotNull(node) { "Missing button: $text" }.click()
     }
 

@@ -15,6 +15,7 @@ import androidx.test.uiautomator.Until
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import java.util.UUID
 
@@ -70,12 +71,13 @@ class WorkspaceJobStartTest {
 
     @Test
     fun notificationGuidanceRetriesTheSameSubmissionOnlyOnce() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            instrumentation.uiAutomation.revokeRuntimePermission(
-                context.packageName,
-                Manifest.permission.POST_NOTIFICATIONS,
-            )
-        }
+        // Revoking POST_NOTIFICATIONS kills the instrumentation process. Run this test with the
+        // permission revoked before instrumentation starts:
+        // `adb shell pm revoke <app> android.permission.POST_NOTIFICATIONS`, then `am instrument`.
+        assumeFalse(
+            "requires POST_NOTIFICATIONS revoked before instrumentation starts",
+            WorkspaceJobService.notificationsEnabled(context),
+        )
         val workspace = createWorkspace()
         val viewModel =
             PortholeViewModel(
@@ -118,6 +120,7 @@ class WorkspaceJobStartTest {
                 Manifest.permission.POST_NOTIFICATIONS,
             )
         }
+        assertTrue(WorkspaceJobService.notificationsEnabled(context))
     }
 
     private fun createWorkspace(): String {

@@ -12,15 +12,19 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.io.FileInputStream
@@ -38,6 +42,27 @@ class WorkspaceDeleteTest {
     private val local = LocalWorkspace(context)
     private val owners = WorkspaceOwners(context)
     private val network = WorkspaceNetworkSwitch(context)
+    private var wasExempt = true
+
+    @Before
+    fun setUp() {
+        wasExempt = ignoresBatteryOptimizations(context)
+        if (!wasExempt) shell("dumpsys deviceidle whitelist +${context.packageName}")
+        await("battery exempt") { ignoresBatteryOptimizations(context) }
+    }
+
+    @After
+    fun tearDown() {
+        if (!wasExempt) shell("dumpsys deviceidle whitelist -${context.packageName}")
+        await("battery exemption restored") { ignoresBatteryOptimizations(context) == wasExempt }
+    }
+
+    private fun shell(command: String) {
+        android.os.ParcelFileDescriptor
+            .AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand(command),
+            ).use { it.readBytes() }
+    }
 
     @Test
     fun activeDeleteStopsEveryRunCancelsRestartsClosesStreamsAndRemovesStore() {
@@ -558,16 +583,10 @@ class WorkspaceDeleteTest {
     }
 
     private fun resetRegistry() {
-        val companion =
-            AppWorkspaces::class.java
-                .getDeclaredField("Companion")
-                .apply { isAccessible = true }
-                .get(null)
-        val instance =
-            companion.javaClass
-                .getDeclaredField("instance")
-                .apply { isAccessible = true }
-        instance.set(companion, null)
+        AppWorkspaces::class.java
+            .getDeclaredField("instance")
+            .apply { isAccessible = true }
+            .set(null, null)
     }
 
     private fun markDelete(workspace: String): String {
@@ -648,8 +667,32 @@ class WorkspaceDeleteTest {
     }
 
     private fun UiDevice.clickText(text: String) {
-        val node = wait(Until.findObject(By.text(text)), UI_TIMEOUT)
+        val node = findText(text)
         checkNotNull(node) { "Missing button: $text" }.click()
+    }
+
+    private fun UiDevice.findText(text: String): UiObject2? {
+        val selector = By.text(text)
+        // The DeleteCard title and button share text; wait for both before clicking the last (button).
+        val min = if (text == "Delete workspace") 2 else 1
+
+        fun poll(ms: Long): UiObject2? {
+            val deadline = SystemClock.elapsedRealtime() + ms
+            while (SystemClock.elapsedRealtime() < deadline) {
+                runCatching { findObjects(selector).takeIf { it.size >= min }?.last() }
+                    .getOrNull()
+                    ?.let { return it }
+                SystemClock.sleep(50)
+            }
+            return null
+        }
+        poll(1_000)?.let { return it }
+        repeat(6) {
+            runCatching { findObject(By.scrollable(true))?.scroll(Direction.DOWN, 0.5f) }
+            SystemClock.sleep(200)
+            poll(800)?.let { return it }
+        }
+        return null
     }
 
     private fun UiDevice.expectText(

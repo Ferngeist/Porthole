@@ -1025,8 +1025,8 @@ class LocalWorkspaceTest {
                     assertNotEquals(a.generation, b.generation)
                     val firstOutput = a.assertGuestWorks(guestScript)
                     val secondOutput = b.assertGuestWorks(guestScript)
-                    assertEquals(listOf("3.22.101", "aarch64"), firstOutput.lines())
-                    assertEquals(listOf("3.22.102", "aarch64"), secondOutput.lines())
+                    assertEquals(listOf("3.22.101", "aarch64"), firstOutput.trimEnd().lines())
+                    assertEquals(listOf("3.22.102", "aarch64"), secondOutput.trimEnd().lines())
                     assertThrows(IllegalStateException::class.java) { Machines.bind(context, firstStore) }
 
                     a.close()

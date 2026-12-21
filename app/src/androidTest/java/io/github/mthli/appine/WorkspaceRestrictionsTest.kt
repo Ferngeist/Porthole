@@ -11,7 +11,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -37,7 +36,6 @@ class WorkspaceRestrictionsTest {
 
     @Before
     fun setUp() {
-        grantNotifications()
         wasExempt = ignoresBatteryOptimizations(context)
         if (wasExempt) shell("dumpsys deviceidle whitelist -${context.packageName}")
         await("battery not exempt") { !ignoresBatteryOptimizations(context) }
@@ -58,9 +56,15 @@ class WorkspaceRestrictionsTest {
     @Test
     fun notificationDenialCreatesNothingAndRecoveryStartsOnce() {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        // Revoking POST_NOTIFICATIONS kills the instrumentation process. Run this test with the
+        // permission revoked before instrumentation starts:
+        // `adb shell pm revoke <app> android.permission.POST_NOTIFICATIONS`, then `am instrument`.
+        assumeTrue(
+            "requires POST_NOTIFICATIONS revoked before instrumentation starts",
+            !WorkspaceJobService.notificationsEnabled(context),
+        )
         val workspace = prepare("notify")
         val owned = prepare("notify-owner")
-        revokeNotifications()
         val denied =
             runBlocking {
                 jobs.appCommands.startFromApp(
@@ -91,6 +95,8 @@ class WorkspaceRestrictionsTest {
         assertTrue(appWorkspaces.detach(owned))
 
         grantNotifications()
+        shell("dumpsys deviceidle whitelist +${context.packageName}")
+        await("battery exempt for keep-running") { ignoresBatteryOptimizations(context) }
         ActivityScenario.launch(PortholeActivity::class.java).use {
             val accepted =
                 runBlocking {
@@ -130,6 +136,7 @@ class WorkspaceRestrictionsTest {
 
     @Test
     fun batteryExemptionDenialCreatesNoKeepRunningCommandAndRecoveryAdmitsOnce() {
+        grantNotifications()
         val workspace = prepare("battery")
         val owned = prepare("battery-owner")
         val denied =
@@ -202,6 +209,7 @@ class WorkspaceRestrictionsTest {
 
     @Test
     fun foregroundActivationDenialCreatesNothingAndRecoveryChecksOwnership() {
+        grantNotifications()
         val workspace = prepare("foreground")
         val owned = prepare("foreground-owner")
         stopServiceAndAwaitIdle()
@@ -268,14 +276,6 @@ class WorkspaceRestrictionsTest {
             keepRunning = false,
             caller = caller,
         )
-
-    private fun revokeNotifications() {
-        instrumentation.uiAutomation.revokeRuntimePermission(
-            context.packageName,
-            Manifest.permission.POST_NOTIFICATIONS,
-        )
-        assertFalse(WorkspaceJobService.notificationsEnabled(context))
-    }
 
     private fun grantNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
