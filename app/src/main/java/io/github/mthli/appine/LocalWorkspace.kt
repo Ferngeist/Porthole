@@ -25,11 +25,8 @@ internal class LocalWorkspace(
 
     fun open(name: String) {
         require(NAME.matches(name)) { "Use 1–32 lowercase letters, digits, or hyphens; start with a letter or digit." }
-        val store =
-            synchronized(order) {
-                File(root, name).also { if (!it.exists()) importSeed(it) }
-            }
-        check(store.isDirectory) { "Workspace store is not a directory" }
+        val store = synchronized(order) { File(root, name) }
+        check(store.isDirectory) { "Workspace \"$name\" is missing." }
     }
 
     fun create(name: String): Boolean =

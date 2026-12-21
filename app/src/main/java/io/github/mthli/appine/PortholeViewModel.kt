@@ -19,7 +19,6 @@ internal data class PortholeUiState(
     val owners: Map<String, AppWorkspaces.OwnerInfo> = emptyMap(),
     val namesLoading: Boolean = true,
     val namesError: String? = null,
-    val newName: String = "",
     val openingName: String? = null,
     val openError: String? = null,
     val workspace: WorkspaceUi? = null,
@@ -50,25 +49,36 @@ internal class PortholeViewModel(
     init {
         _state.value.workspace?.name?.let { name ->
             viewModelScope.launch {
-                val owner =
+                val restored =
                     withContext(workspaceDispatcher) {
-                        runCatching { AppWorkspaces.get(getApplication()).ownerOf(name) }.getOrNull()
+                        runCatching {
+                            val exists = workspace.contains(name)
+                            exists to if (exists) AppWorkspaces.get(getApplication()).ownerOf(name) else null
+                        }.getOrNull()
                     }
-                _state.update { state ->
-                    val current = state.workspace
-                    if (current?.name == name && current.owner == null && current.runMessage == null) {
-                        state.copy(workspace = current.copy(owner = owner))
-                    } else {
-                        state
+                if (restored != null && !restored.first) {
+                    saved.remove<String>(KEY_OPENED)
+                    _state.update {
+                        it.copy(
+                            workspace = null,
+                            openError = "Workspace \"$name\" is missing.",
+                        )
+                    }
+                    refreshNames()
+                } else {
+                    val owner = restored?.second
+                    _state.update { state ->
+                        val current = state.workspace
+                        if (current?.name == name && current.owner == null && current.runMessage == null) {
+                            state.copy(workspace = current.copy(owner = owner))
+                        } else {
+                            state
+                        }
                     }
                 }
             }
         }
         refreshNames()
-    }
-
-    fun onNewNameChange(value: String) {
-        _state.update { it.copy(newName = value, openError = null) }
     }
 
     fun refreshNames() {
@@ -129,7 +139,6 @@ internal class PortholeViewModel(
                     _state.update {
                         it.copy(
                             names = withLocal(it.names, name),
-                            newName = "",
                             openingName = null,
                             openError = null,
                             workspace =
@@ -143,6 +152,7 @@ internal class PortholeViewModel(
                     }
                 }.onFailure { error ->
                     _state.update { it.copy(openingName = null, openError = message(error)) }
+                    refreshNames()
                 }
         }
     }
