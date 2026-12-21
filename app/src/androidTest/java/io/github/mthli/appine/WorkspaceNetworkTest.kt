@@ -4,8 +4,11 @@ import android.Manifest
 import android.os.Binder
 import android.os.Build
 import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -13,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -90,10 +94,125 @@ class WorkspaceNetworkTest {
             assertTrue(broker.endpoint.transact(NetworkBroker.DIAL, request, reply, 0))
             reply.readException()
             assertEquals(WorkspaceNetworkPolicy.ENETUNREACH, reply.readInt())
+            assertEquals(0L, reply.readLong())
             assertNull(reply.readTypedObject(android.os.ParcelFileDescriptor.CREATOR))
         } finally {
             reply.recycle()
             request.recycle()
+        }
+    }
+
+    @Test
+    fun hostRefusesPrivateTcpFromACraftedWorkerBinderCall() {
+        val broker = NetworkBroker(context, Binder(), Process.myUid()) { true }
+        val request = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            request.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+            request.writeInt(WorkspaceNetworkPolicy.SOCK_STREAM)
+            request.writeByteArray(byteArrayOf(10, 0, 2, 2))
+            request.writeInt(80)
+            assertTrue(broker.endpoint.transact(NetworkBroker.DIAL, request, reply, 0))
+            reply.readException()
+            assertEquals(WorkspaceNetworkPolicy.ENETUNREACH, reply.readInt())
+            assertEquals(0L, reply.readLong())
+            assertNull(reply.readTypedObject(android.os.ParcelFileDescriptor.CREATOR))
+        } finally {
+            reply.recycle()
+            request.recycle()
+        }
+    }
+
+    @Test
+    fun workerCannotReaimAHandedOutTcpSocket() =
+        withApp { viewModel ->
+            setNetwork(viewModel, true)
+            val id = start("echo start; busybox nc 1.1.1.1 80 -e /bin/cat; echo ended")
+            await("command to start") { "start" in row(id).output }
+            SystemClock.sleep(SETTLE_MS)
+            assertFalse("the connection never opened: ${row(id).output}", row(id).status.state.terminal)
+            val commands = jobs.liveWorkers[workspace]?.commands
+            assertNotNull(commands)
+            assertEquals(OsConstants.EPERM, commands!!.probeReaim())
+        }
+
+    @Test
+    fun hostCloseCutsTheSocketEvenWhenTheWorkerKeepsItsDescriptor() {
+        val broker = NetworkBroker(context, Binder(), Process.myUid()) { true }
+        val request = Parcel.obtain()
+        val reply = Parcel.obtain()
+        val descriptor: ParcelFileDescriptor
+        val token: Long
+        try {
+            request.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+            request.writeInt(WorkspaceNetworkPolicy.SOCK_STREAM)
+            request.writeByteArray(byteArrayOf(1, 1, 1, 1))
+            request.writeInt(80)
+            assertTrue(broker.endpoint.transact(NetworkBroker.DIAL, request, reply, 0))
+            reply.readException()
+            assertEquals(0, reply.readInt())
+            token = reply.readLong()
+            descriptor = checkNotNull(reply.readTypedObject(ParcelFileDescriptor.CREATOR))
+        } finally {
+            reply.recycle()
+            request.recycle()
+        }
+        descriptor.use {
+            val closeRequest = Parcel.obtain()
+            val closeReply = Parcel.obtain()
+            try {
+                closeRequest.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+                closeRequest.writeLong(token)
+                assertTrue(broker.endpoint.transact(NetworkBroker.CLOSE, closeRequest, closeReply, 0))
+                closeReply.readException()
+            } finally {
+                closeReply.recycle()
+                closeRequest.recycle()
+            }
+            val byte = ByteArray(1)
+            val read = Os.read(it.fileDescriptor, byte, 0, 1)
+            assertEquals("the host must shut the shared socket down on CLOSE", 0, read)
+        }
+    }
+
+    @Test
+    fun hostRefusesDialAndDnsWithEagainWhenTheProcessWideCapIsFull() {
+        val broker = NetworkBroker(context, Binder(), Process.myUid()) { true }
+        var held = 0
+        try {
+            while (held < WorkspaceNetworkCalls.MAX_IN_FLIGHT && WorkspaceNetworkCalls.tryEnter()) held++
+            assertEquals(WorkspaceNetworkCalls.MAX_IN_FLIGHT, held)
+            val request = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                request.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+                request.writeInt(WorkspaceNetworkPolicy.SOCK_STREAM)
+                request.writeByteArray(byteArrayOf(1, 1, 1, 1))
+                request.writeInt(80)
+                assertTrue(broker.endpoint.transact(NetworkBroker.DIAL, request, reply, 0))
+                reply.readException()
+                assertEquals(OsConstants.EAGAIN, reply.readInt())
+                assertEquals(0L, reply.readLong())
+                assertNull(reply.readTypedObject(android.os.ParcelFileDescriptor.CREATOR))
+            } finally {
+                reply.recycle()
+                request.recycle()
+            }
+            val dnsRequest = Parcel.obtain()
+            val dnsReply = Parcel.obtain()
+            try {
+                dnsRequest.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+                dnsRequest.writeByteArray(ByteArray(12))
+                assertTrue(broker.endpoint.transact(NetworkBroker.DNS, dnsRequest, dnsReply, 0))
+                dnsReply.readException()
+                assertEquals(OsConstants.EAGAIN, dnsReply.readInt())
+                assertNull(dnsReply.createByteArray())
+            } finally {
+                dnsReply.recycle()
+                dnsRequest.recycle()
+            }
+        } finally {
+            repeat(held) { WorkspaceNetworkCalls.exit() }
         }
     }
 

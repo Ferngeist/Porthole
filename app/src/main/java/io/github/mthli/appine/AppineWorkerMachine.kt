@@ -136,6 +136,11 @@ internal class AppineWorkerMachine(
         request: Bundle,
         reply: (Bundle) -> Unit,
     ) = execute {
+        if (BuildConfig.DEBUG && request.getBoolean("probeReaim")) {
+            val errno = if (machine != 0L) WorkspaceProbeNative.probeReaim(machine) else -1
+            reply(Bundle().apply { putInt("errno", errno) })
+            return@execute
+        }
         applyNetwork(request)
         val id = request.getString("id") ?: return@execute reply(Bundle())
         val job = jobs[id] ?: return@execute reply(Bundle())

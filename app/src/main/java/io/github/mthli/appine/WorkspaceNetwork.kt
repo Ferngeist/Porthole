@@ -21,9 +21,33 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 private const val CONNECT_TIMEOUT_MS = 15_000L
 private const val DNS_TIMEOUT_MS = 8_000L
+private const val NETWORK = "network"
+
+/**
+ * Process-wide limit on workspace DIAL and DNS Binder calls that can block. Below Android's
+ * Binder thread pool limit so blackholed dials cannot exhaust every thread provider calls need.
+ */
+internal object WorkspaceNetworkCalls {
+    const val MAX_IN_FLIGHT = 8
+    private val inFlight = AtomicInteger()
+
+    fun tryEnter(): Boolean {
+        while (true) {
+            val current = inFlight.get()
+            if (current >= MAX_IN_FLIGHT) return false
+            if (inFlight.compareAndSet(current, current + 1)) return true
+        }
+    }
+
+    fun exit() {
+        inFlight.decrementAndGet()
+    }
+}
 
 /** Which workspaces may reach the internet. Every workspace starts with network off. */
 internal class WorkspaceNetworkSwitch(
@@ -71,6 +95,25 @@ internal class NetworkBroker(
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val accepting = AtomicBoolean(true)
     private val relays = CopyOnWriteArrayList<WorkspaceUdpRelay>()
+    private val lock = Any()
+    private var generation = 0L
+    private val nextToken = AtomicLong(1)
+    private val tracked = HashMap<Long, FileDescriptor>()
+
+    private class Dialed(
+        val descriptor: ParcelFileDescriptor,
+        val token: Long,
+    )
+
+    private class DialResult(
+        val errno: Int,
+        val dialed: Dialed?,
+    )
+
+    private class DnsResult(
+        val errno: Int,
+        val answer: ByteArray?,
+    )
 
     val endpoint: IBinder =
         object : Binder() {
@@ -80,13 +123,23 @@ internal class NetworkBroker(
                 reply: Parcel?,
                 flags: Int,
             ): Boolean {
-                if ((code != DIAL && code != DNS) || reply == null) return super.onTransact(code, data, reply, flags)
+                if (code !in DIAL..CLOSE || reply == null) {
+                    return super.onTransact(code, data, reply, flags)
+                }
                 if (!accepting.get() || getCallingUid() != uid || !worker.isBinderAlive) {
                     throw SecurityException("Not the live workspace worker")
                 }
                 data.enforceInterface(DESCRIPTOR)
                 reply.writeNoException()
-                if (code == DIAL) dial(data, reply) else reply.writeByteArray(dns(data.createByteArray()))
+                when (code) {
+                    DIAL -> dial(data, reply)
+                    DNS -> {
+                        val result = dns(data.createByteArray())
+                        reply.writeInt(result.errno)
+                        reply.writeByteArray(result.answer)
+                    }
+                    CLOSE -> closeTracked(data.readLong())
+                }
                 return true
             }
         }
@@ -100,7 +153,35 @@ internal class NetworkBroker(
     fun networkOff() = cut()
 
     private fun cut() {
-        relays.forEach(WorkspaceUdpRelay::stop)
+        val sockets: List<FileDescriptor>
+        val active: List<WorkspaceUdpRelay>
+        synchronized(lock) {
+            generation++
+            sockets = tracked.values.toList()
+            tracked.clear()
+            active = relays.toList()
+        }
+        sockets.forEach { fd ->
+            try {
+                Os.shutdown(fd, OsConstants.SHUT_RDWR)
+            } catch (_: ErrnoException) {
+                // Closing below still ends the host's copy.
+            }
+            runCatching { Os.close(fd) }
+        }
+        active.forEach(WorkspaceUdpRelay::stop)
+    }
+
+    private fun closeTracked(token: Long) {
+        // Close is a worker claim, not proof the worker dropped its descriptor: shut the shared
+        // socket down before dropping tracking so a kept descriptor cannot outlive network-off.
+        val fd =
+            synchronized(lock) {
+                val fd = tracked.remove(token) ?: return
+                runCatching { Os.shutdown(fd, OsConstants.SHUT_RDWR) }
+                fd
+            }
+        runCatching { Os.close(fd) }
     }
 
     private fun dial(
@@ -111,61 +192,98 @@ internal class NetworkBroker(
         val address = data.createByteArray() ?: ByteArray(0)
         val port = data.readInt()
         var errno = WorkspaceNetworkPolicy.refusal(enabled(), type, address, port)
-        var descriptor: ParcelFileDescriptor? = null
+        var dialed: Dialed? = null
         if (errno == 0) {
-            try {
-                val peer = InetAddress.getByAddress(address)
-                descriptor =
-                    if (type == WorkspaceNetworkPolicy.SOCK_DGRAM) {
-                        openRelay()
-                    } else {
-                        openStream(peer, port)
-                    }
-            } catch (error: ErrnoException) {
-                errno = error.errno
-            } catch (_: IOException) {
-                errno = OsConstants.EIO
-            }
+            val result = attemptDial(type, address, port)
+            errno = result.errno
+            dialed = result.dialed
         }
         reply.writeInt(errno)
-        descriptor.use { reply.writeTypedObject(it, 0) }
+        reply.writeLong(dialed?.token ?: 0L)
+        dialed?.descriptor.use { reply.writeTypedObject(it, 0) }
+    }
+
+    private fun attemptDial(
+        type: Int,
+        address: ByteArray,
+        port: Int,
+    ): DialResult {
+        if (!WorkspaceNetworkCalls.tryEnter()) return DialResult(OsConstants.EAGAIN, null)
+        var errno = 0
+        var dialed: Dialed? = null
+        try {
+            val peer = InetAddress.getByAddress(address)
+            dialed =
+                if (type == WorkspaceNetworkPolicy.SOCK_DGRAM) {
+                    Dialed(openRelay(), 0)
+                } else {
+                    openStream(peer, port)
+                }
+        } catch (error: ErrnoException) {
+            errno = error.errno
+        } catch (_: IOException) {
+            errno = OsConstants.EIO
+        } finally {
+            WorkspaceNetworkCalls.exit()
+        }
+        return DialResult(errno, dialed)
     }
 
     private fun openStream(
         address: InetAddress,
         port: Int,
-    ): ParcelFileDescriptor {
-        val network = connectivity.activeNetwork ?: throw ErrnoException("network", OsConstants.ENETUNREACH)
+    ): Dialed {
+        val network = connectivity.activeNetwork ?: throw ErrnoException(NETWORK, OsConstants.ENETUNREACH)
+        val startGeneration = synchronized(lock) { generation }
         val family = if (address is Inet6Address) OsConstants.AF_INET6 else OsConstants.AF_INET
         val socket = Os.socket(family, WorkspaceNetworkPolicy.SOCK_STREAM, 0)
+        var keep = false
         try {
             network.bindSocket(socket)
             connect(socket, address, port)
-            return ParcelFileDescriptor.dup(socket)
+            val token = nextToken.getAndIncrement()
+            val descriptor = ParcelFileDescriptor.dup(socket)
+            synchronized(lock) {
+                if (!accepting.get() || !enabled() || startGeneration != generation) {
+                    runCatching { descriptor.close() }
+                    throw ErrnoException(NETWORK, WorkspaceNetworkPolicy.EACCES)
+                }
+                tracked[token] = socket
+            }
+            keep = true
+            return Dialed(descriptor, token)
         } finally {
-            Os.close(socket)
+            if (!keep) runCatching { Os.close(socket) }
         }
     }
 
     /** A SEQPACKET pair: the worker gets one end, the host relay owns the other and every socket. */
     private fun openRelay(): ParcelFileDescriptor {
-        val network = connectivity.activeNetwork ?: throw ErrnoException("network", OsConstants.ENETUNREACH)
+        val network = connectivity.activeNetwork ?: throw ErrnoException(NETWORK, OsConstants.ENETUNREACH)
+        val startGeneration = synchronized(lock) { generation }
         val ends = arrayOf(FileDescriptor(), FileDescriptor())
         val type =
             OsConstants.SOCK_SEQPACKET or OsConstants.SOCK_NONBLOCK or OsConstants.SOCK_CLOEXEC
         Os.socketpair(OsConstants.AF_UNIX, type, 0, ends[0], ends[1])
         var ok = false
+        var worker: ParcelFileDescriptor? = null
         try {
-            val worker = ParcelFileDescriptor.dup(ends[1])
+            worker = ParcelFileDescriptor.dup(ends[1])
             Os.close(ends[1])
             lateinit var relay: WorkspaceUdpRelay
             relay = WorkspaceUdpRelay(ends[0], network, { enabled() }) { relays.remove(relay) }
-            relays.add(relay)
+            synchronized(lock) {
+                if (!accepting.get() || !enabled() || startGeneration != generation) {
+                    throw ErrnoException(NETWORK, WorkspaceNetworkPolicy.EACCES)
+                }
+                relays.add(relay)
+            }
             relay.start()
             ok = true
-            return worker
+            return checkNotNull(worker)
         } finally {
             if (!ok) {
+                runCatching { worker?.close() }
                 runCatching { Os.close(ends[0]) }
                 runCatching { Os.close(ends[1]) }
             }
@@ -188,36 +306,45 @@ internal class NetworkBroker(
         Os.setsockoptTimeval(socket, OsConstants.SOL_SOCKET, OsConstants.SO_SNDTIMEO, StructTimeval.fromMillis(0))
     }
 
-    /** The answer to a raw DNS query, or null when network is off or nothing answered in time. */
-    private fun dns(query: ByteArray?): ByteArray? {
-        val network: Network? = connectivity.activeNetwork
-        if (query == null || network == null || !enabled()) return null
-        val answer = CompletableFuture<ByteArray?>()
-        DnsResolver.getInstance().rawQuery(
-            network,
-            query,
-            DnsResolver.FLAG_EMPTY,
-            Runnable::run,
-            null,
-            object : DnsResolver.Callback<ByteArray> {
-                override fun onAnswer(
-                    result: ByteArray,
-                    rcode: Int,
-                ) {
-                    answer.complete(result)
-                }
+    /** The answer to a raw DNS query, or the errno when off, busy or nothing answered in time. */
+    private fun dns(query: ByteArray?): DnsResult {
+        if (query == null || !enabled()) return DnsResult(OsConstants.ENETUNREACH, null)
+        if (!WorkspaceNetworkCalls.tryEnter()) return DnsResult(OsConstants.EAGAIN, null)
+        try {
+            val network: Network? =
+                connectivity.activeNetwork
+                    ?: return DnsResult(OsConstants.ENETUNREACH, null)
+            val answer = CompletableFuture<ByteArray?>()
+            DnsResolver.getInstance().rawQuery(
+                network,
+                query,
+                DnsResolver.FLAG_EMPTY,
+                Runnable::run,
+                null,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(
+                        result: ByteArray,
+                        rcode: Int,
+                    ) {
+                        answer.complete(result)
+                    }
 
-                override fun onError(error: DnsResolver.DnsException) {
-                    answer.complete(null)
-                }
-            },
-        )
-        return runCatching { answer.get(DNS_TIMEOUT_MS, MILLISECONDS) }.getOrNull()
+                    override fun onError(error: DnsResolver.DnsException) {
+                        answer.complete(null)
+                    }
+                },
+            )
+            val result = runCatching { answer.get(DNS_TIMEOUT_MS, MILLISECONDS) }.getOrNull()
+            return if (result != null) DnsResult(0, result) else DnsResult(OsConstants.ETIMEDOUT, null)
+        } finally {
+            WorkspaceNetworkCalls.exit()
+        }
     }
 
     internal companion object {
         const val DIAL = IBinder.FIRST_CALL_TRANSACTION
         const val DNS = IBinder.FIRST_CALL_TRANSACTION + 1
+        const val CLOSE = IBinder.FIRST_CALL_TRANSACTION + 2
         const val DESCRIPTOR = "com.tamimarafat.porthole.private.WorkspaceNetwork"
     }
 }

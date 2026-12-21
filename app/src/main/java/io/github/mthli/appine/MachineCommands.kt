@@ -18,6 +18,7 @@ private const val KEY_NETWORK_OFF = "networkOff"
 private const val KEY_ID = "id"
 private const val KEY_ARGV = "argv"
 private const val KEY_CWD = "cwd"
+private const val PROBE_TIMEOUT_MS = 60_000L
 
 /** Commands routed to one worker: workspace jobs, keep-running commands and fixed actions. */
 internal class MachineCommands(
@@ -59,6 +60,17 @@ internal class MachineCommands(
         spawned.remove(id)
         if (state.closing) return
         runCatching { transport.send(MachineProtocol.FORGET, Bundle().apply { putString(KEY_ID, id) }) }
+    }
+
+    /** Test-only: asks the worker to re-aim its handed-out TCP socket and returns the errno. */
+    fun probeReaim(): Int {
+        if (!session.isInitialized || state.closing) return -1
+        val request = Bundle().apply { putBoolean("probeReaim", true) }
+        val reply =
+            runCatching {
+                transport.request(MachineProtocol.STEP, request, PROBE_TIMEOUT_MS)
+            }.getOrNull() ?: return -1
+        return reply.getInt("errno", -1)
     }
 
     /** Ends the workspace's open host sockets and relays; new dials are refused off-switch. */

@@ -4,6 +4,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -106,10 +107,23 @@ internal object WorkspaceNative {
         }
     }
 
+    /** The errno and raw answer of one DNS query; a nonzero errno has no answer. */
+    class DnsReply(
+        val errno: Int,
+        val answer: ByteArray?,
+    )
+
+    /** One dial answer: a descriptor (or negated errno) and the host's immutable tracking token. */
+    class DialReply(
+        @JvmField val fd: Int,
+        @JvmField val token: Long,
+    )
+
     /**
      * The worker's end of the network broker, called from the runtime on its own threads.
      * [dial] returns a connected stream descriptor or a datagram relay descriptor, or a negated
-     * errno; [dns] returns the answer to a raw DNS query, or null. The descriptor belongs to the caller.
+     * errno; [dns] carries the answer to a raw DNS query or its errno. The descriptor belongs to
+     * the caller.
      */
     class Network(
         private val endpoint: IBinder,
@@ -118,18 +132,39 @@ internal object WorkspaceNative {
             type: Int,
             address: ByteArray,
             port: Int,
-        ): Int =
+        ): DialReply =
             transact(NetworkBroker.DIAL, {
                 writeInt(type)
                 writeByteArray(address)
                 writeInt(port)
             }) {
                 val errno = readInt()
-                readTypedObject(ParcelFileDescriptor.CREATOR)?.use { it.detachFd() } ?: -errno.coerceAtLeast(1)
+                val token = readLong()
+                val fd =
+                    readTypedObject(ParcelFileDescriptor.CREATOR)?.use { it.detachFd() }
+                        ?: -errno.coerceAtLeast(1)
+                DialReply(fd, token)
             }
 
-        fun dns(query: ByteArray): ByteArray? =
-            transact(NetworkBroker.DNS, { writeByteArray(query) }) { createByteArray() }
+        /** The guest closed the stream with [token]: the host cuts and drops its duplicate. */
+        fun closed(token: Long) {
+            val request = Parcel.obtain()
+            val response = Parcel.obtain()
+            try {
+                request.writeInterfaceToken(NetworkBroker.DESCRIPTOR)
+                request.writeLong(token)
+                if (!endpoint.transact(NetworkBroker.CLOSE, request, response, 0)) return
+                response.readException()
+            } catch (_: RemoteException) {
+                // The machine is going away.
+            } finally {
+                response.recycle()
+                request.recycle()
+            }
+        }
+
+        fun dns(query: ByteArray): DnsReply =
+            transact(NetworkBroker.DNS, { writeByteArray(query) }) { DnsReply(readInt(), createByteArray()) }
 
         private fun <T> transact(
             code: Int,

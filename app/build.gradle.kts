@@ -185,6 +185,11 @@ val libraries =
         from(native.tasks.named("buildPortholeAppine"))
         directory.set(layout.buildDirectory.dir("generated/portholeJni"))
     }
+val debugLibraries =
+    tasks.register<StagePortholeFiles>("stagePortholeDebugJni") {
+        from(native.tasks.named("buildAppine"))
+        directory.set(layout.buildDirectory.dir("generated/portholeDebugJni"))
+    }
 val assets =
     tasks.register<StagePortholeFiles>("stagePortholeAssets") {
         from(seed)
@@ -199,7 +204,8 @@ val assets =
 androidComponents {
     onVariants { variant ->
         variant.sources.kotlin!!.addGeneratedSourceDirectory(nativeApi, StagePortholeFiles::directory)
-        variant.sources.jniLibs!!.addGeneratedSourceDirectory(libraries, StagePortholeFiles::directory)
+        val jni = if (variant.buildType == "debug") debugLibraries else libraries
+        variant.sources.jniLibs!!.addGeneratedSourceDirectory(jni, StagePortholeFiles::directory)
         variant.sources.assets!!.addGeneratedSourceDirectory(assets, StagePortholeFiles::directory)
     }
 }

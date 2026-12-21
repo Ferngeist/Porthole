@@ -18,7 +18,9 @@ runtime and the host do, and what is known about their limits.
 
 1. The guest's socket is private (`private_inet`). At its first connect (stream) or first send
    (datagram) to a global address, the kernel asks `WorkspaceNative.Network.dial` on a thread of its
-   own, never under the kernel lock. At most 4 dials and 4 DNS queries are in flight.
+   own, never under the kernel lock. At most 4 dials and 4 DNS queries are in flight per
+   machine, and at most 8 DIAL/DNS Binder calls run at once across the Porthole process; excess
+   calls answer EAGAIN at once so blackholed dials cannot hold every Binder thread.
 2. `NetworkBroker` (host, one per workspace worker) checks the caller's uid, the switch and the
    policy, makes a socket of the address's family with `Os.socket`, binds it to the default
    `Network` (VPN and Private DNS apply), connects a stream with a 15 s timeout, and returns that one
@@ -48,6 +50,28 @@ dials backs up.
 `shutdown(SHUT_RDWR)` on a duplicate of a UDP socket makes the next send fail with `EPIPE`, connected
 or not (an unconnected one reports `ENOTCONN` from `shutdown` but still stops sends). Not run on a
 phone.
+
+## Worker syscall containment
+
+Before guest code runs, `appine_hal::worker_seccomp` installs a seccomp filter (`TSYNC`) on the
+isolated worker. It denies `connect`, `io_uring_setup`, `bind`, `socketpair`,
+`socket(AF_PACKET|AF_NETLINK|SOCK_RAW|SOCK_PACKET)`, `sendto` with a destination, `MSG_FASTOPEN`
+on `sendto`/`sendmsg`, the privileged options `IP_TRANSPARENT`, `IP_HDRINCL`, `IP_FREEBIND`,
+`IPV6_TRANSPARENT`, `IPV6_HDRINCL`, `SO_BINDTODEVICE` and `SO_MARK`, and syscall numbers with the
+x32 high bit set or a non-native architecture. This stops a hostile worker from re-aiming the
+connected TCP descriptor or the datagram relay descriptor the host handed it.
+
+The filter cannot inspect `msg_name` inside `sendmsg`'s `struct msghdr`. A destination on a
+connected TCP or SEQPACKET socket is ignored by Linux; an unconnected UDP socket would need a new
+socket, which Android's SELinux forbids for an `isolatedProcess` worker:
+`system/sepolicy/private/isolated_app.te` only allows `{ tcp_socket udp_socket }` descriptors
+received over IPC (`rw_socket_perms_no_ioctl`) and states "New socket creation is not permitted",
+and `system/sepolicy/private/app_neverallows.te` neverallows `netlink_socket`/`packet_socket`
+and the other untrusted-app socket classes. `system/sepolicy/private/app.te` also neverallows
+capabilities for `appdomain` (except bluetooth/network_stack), so the privileged `setsockopt`
+options and raw sockets fail the kernel capability check even before seccomp. These SELinux and
+capability checks are defence in depth; the seccomp filter denies the same syscalls so a policy
+relaxation does not open the re-aiming path.
 
 ## Known limits
 

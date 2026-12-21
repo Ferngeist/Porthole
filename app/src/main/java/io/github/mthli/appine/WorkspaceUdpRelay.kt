@@ -219,7 +219,8 @@ internal class WorkspaceUdpRelay(
     private fun sendPeer(datagram: UdpDatagram) {
         gate.run {
             if (!enabled()) return@run
-            val peer = peerFor(datagram.address, datagram.port) ?: return@run
+            val key = "${datagram.address.address.contentToString()}:${datagram.port}"
+            val peer = peers[key] ?: openPeer(key, datagram.address, datagram.port) ?: return@run
             try {
                 Os.write(peer.fd, datagram.payload, 0, datagram.payload.size)
             } catch (error: ErrnoException) {
@@ -227,14 +228,6 @@ internal class WorkspaceUdpRelay(
                 if (error.errno != OsConstants.EAGAIN && error.errno != OsConstants.EINTR) removePeer(peer)
             }
         }
-    }
-
-    private fun peerFor(
-        address: InetAddress,
-        port: Int,
-    ): Peer? {
-        val key = "${address.address.contentToString()}:$port"
-        return peers[key] ?: openPeer(key, address, port)
     }
 
     private fun openPeer(
@@ -323,25 +316,23 @@ internal class WorkspaceUdpRelay(
         length: Int,
     ): Boolean =
         gate.run {
-            val frame = UdpFrame.encode(peer.address, peer.port, buffer, length)
-            var sent = true
-            send@ while (true) {
-                try {
-                    Os.write(hostEnd, frame, 0, frame.size)
-                    break@send
-                } catch (error: ErrnoException) {
-                    when (error.errno) {
-                        OsConstants.EINTR -> continue@send
-                        OsConstants.EAGAIN -> break@send
-                        else -> {
-                            sent = false
-                            break@send
-                        }
-                    }
+            writeHost(UdpFrame.encode(peer.address, peer.port, buffer, length))
+        } ?: false
+
+    private fun writeHost(frame: ByteArray): Boolean {
+        while (true) {
+            try {
+                Os.write(hostEnd, frame, 0, frame.size)
+                return true
+            } catch (error: ErrnoException) {
+                when (error.errno) {
+                    OsConstants.EINTR -> continue
+                    OsConstants.EAGAIN -> return true
+                    else -> return false
                 }
             }
-            sent
-        } ?: false
+        }
+    }
 
     private fun closeAll() {
         peers.values.forEach { runCatching { Os.close(it.fd) } }
