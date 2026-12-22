@@ -87,6 +87,13 @@ It checks, with `aapt2`, `unzip`, `zipalign` and `apksigner` from the newest SDK
 
 Record all of it in the release notes. The signer certificate SHA-256 must match step 1.
 
+Then collect the Debian sources of that APK. The GPL requires them beside the APK for as long as
+it is published; a link to Debian's archive is not enough.
+
+```sh
+scripts/fetch-sources app/build/outputs/apk/release/app-release.apk /path/outside/the/repo
+```
+
 ## 6. Device run
 
 With explicit authorization and the APK above:
@@ -115,7 +122,8 @@ gh release create v0.1.0 \
   --prerelease \
   --title "Porthole v0.1.0 (pre-alpha)" \
   --notes-file /path/to/release-notes.md \
-  app/build/outputs/apk/release/app-release.apk
+  app/build/outputs/apk/release/app-release.apk \
+  /path/outside/the/repo/debian-<version>-sources.tar
 ```
 
 The notes must include: version name and `versionCode`, commit and tag, APK SHA-256,
@@ -137,5 +145,6 @@ Porthole v0.1.0 (versionCode 1), pre-alpha, sideload APK.
 - Checks: scripts/inspect-release.sh passed (manifest, ARM64-only libs, notices, alignment, signature)
 - Device: <model>, Android <version>, APK SHA-256 <digest>: <results>
 - Source (AGPL-3.0): https://github.com/Ferngeist/porthole/tree/v0.1.0
+- Debian package sources: debian-<version>-sources.tar, attached
 - Upgrading keeps workspaces, guest files (including saved notes), job history and saved keep-running commands. Note editing is removed, so unsaved note drafts are discarded.
 ```

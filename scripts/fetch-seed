@@ -43,14 +43,24 @@ $url
 sha256 $sha256
 
 Each package keeps its own license. The texts are in that archive: usr/share/doc/<package>/copyright
-and usr/share/common-licenses. The source of every package listed below is at
-https://snapshot.debian.org/package/<source>/<source version>/
+and usr/share/common-licenses. The source of every package listed below is debian-$version-sources.tar,
+next to this APK at https://github.com/Ferngeist/porthole/releases. A package built from several
+sources has a line for each.
 
 package version source source-version
 EOF
     tar -xzOf "$seed" var/lib/dpkg/status | awk '
-        /^Package: / { package = $2; source = $2; sourceVersion = "" }
+        /^Package: / { package = $2; source = $2; sourceVersion = ""; used = "" }
         /^Source: / { source = $2; sourceVersion = $3; gsub(/[()]/, "", sourceVersion) }
         /^Version: / { version = $2 }
-        /^$/ { print package, version, source, (sourceVersion == "" ? version : sourceVersion) }'
+        /^Built-Using: / { used = substr($0, 14) }
+        /^$/ {
+            print package, version, source, (sourceVersion == "" ? version : sourceVersion)
+            count = split(used, parts, ", ")
+            for (i = 1; i <= count; i++) {
+                gsub(/[(=)]/, "", parts[i])
+                split(parts[i], part, " ")
+                print package, version, part[1], part[2]
+            }
+        }'
 } >"$out/notices/debian.txt"

@@ -1,0 +1,51 @@
+#!/bin/sh
+# Collects the Debian sources of the packages in an APK's rootfs into one archive to attach to the
+# same release. The GPL wants source offered beside the binary, for as long as the binary is.
+# Usage: scripts/fetch-sources <apk> <output directory>
+set -eu
+
+apk=${1:?usage: $0 <apk> <output directory>}
+out=${2:?usage: $0 <apk> <output directory>}
+api=https://snapshot.debian.org
+
+notice=$(unzip -p "$apk" assets/notices/debian.txt)
+version=$(printf '%s\n' "$notice" | sed -n '1s/^Debian \([^ ]*\).*/\1/p')
+name=debian-$version-sources
+dir=$out/$name
+mkdir -p "$dir"
+printf '%s\n' "$notice" >"$dir/debian.txt"
+
+printf '%s\n' "$notice" | sed '1,/^package version source /d' | cut -d' ' -f3,4 | sort -u >"$dir/sources.txt"
+[ -s "$dir/sources.txt" ] || {
+    echo "fetch-sources: no packages listed in $apk" >&2
+    exit 1
+}
+
+: >"$dir/SHA1SUMS"
+while read -r source sourceVersion; do
+    encoded=$(printf %s "$sourceVersion" | jq -sRr @uri)
+    curl -fsSL --retry 5 "$api/mr/package/$source/$encoded/srcfiles?fileinfo=1" >"$dir/files.json"
+    # The archive lists a file under every name it ever had; ours starts <source>_<upstream version>.
+    upstream=${sourceVersion#*:}
+    jq -er --arg prefix "${source}_${upstream%-*}" '.fileinfo | to_entries[] | .key as $hash | .value
+        | map(.name | select(startswith($prefix))) | unique[] | "\($hash)  \(.)"' \
+        "$dir/files.json" >>"$dir/SHA1SUMS"
+done <"$dir/sources.txt"
+rm "$dir/files.json"
+sort -u -o "$dir/SHA1SUMS" "$dir/SHA1SUMS"
+
+cd "$dir"
+while read -r hash file; do
+    if ! echo "$hash  $file" | sha1sum -c --status 2>/dev/null; then
+        curl -fsSL --retry 5 -o "$file" "$api/file/$hash"
+    fi
+done <SHA1SUMS
+sha1sum -c --quiet SHA1SUMS
+for dsc in *.dsc; do
+    awk '/^Checksums-Sha256:/ { list = 1; next } /^[^ ]/ { list = 0 } list { print $1 "  " $3 }' "$dsc"
+done | sha256sum -c --quiet
+
+cd ..
+tar -cf "$name.tar" "$name"
+echo "$(wc -l <"$name/sources.txt") source packages"
+sha256sum "$name.tar"
