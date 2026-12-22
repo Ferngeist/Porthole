@@ -21,16 +21,25 @@ class WorkspaceMemoryPoolTest {
     }
 
     @Test
-    fun theCeilingShrinksToWhatOtherAppsLeaveFree() {
-        val mib = 1024L * 1024
-        // Workers hold 300 MiB and Android has 1000 MiB left above its low-memory line.
-        assertEquals(1_300 * mib, MemoryPool.fit(4_000 * mib, 300 * mib, 1_000 * mib))
-        assertEquals(4_000 * mib, MemoryPool.fit(4_000 * mib, 300 * mib, 9_000 * mib))
+    fun thePoolShrinksToWhatOtherAppsLeaveFree() {
+        // Workers hold 300 MiB and Android has 1000 MiB left above the kill line.
+        assertEquals(1_300 * MIB, MemoryPool.fit(CEILING, 300 * MIB, 1_000 * MIB, CEILING))
+        assertEquals(CEILING, MemoryPool.fit(CEILING, 300 * MIB, 9_000 * MIB, CEILING))
     }
 
     @Test
     fun aFullPhoneStillLeavesAWorkspaceRoomToRun() {
-        val mib = 1024L * 1024
-        assertEquals(256 * mib, MemoryPool.fit(4_000 * mib, 0, -50 * mib))
+        assertEquals(512 * MIB, MemoryPool.fit(CEILING, 0, -50 * MIB, CEILING))
+        assertEquals(812 * MIB, MemoryPool.fit(CEILING, 300 * MIB, -50 * MIB, CEILING))
+    }
+
+    @Test
+    fun aHogCannotRaiseItsOwnLimitWhileMemoryIsShort() {
+        assertEquals(812 * MIB, MemoryPool.fit(CEILING, 700 * MIB, -50 * MIB, 812 * MIB))
+    }
+
+    private companion object {
+        const val MIB = 1024L * 1024
+        const val CEILING = 4_000 * MIB
     }
 }
