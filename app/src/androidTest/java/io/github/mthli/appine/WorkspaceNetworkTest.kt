@@ -23,8 +23,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.net.Inet4Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
@@ -60,10 +58,10 @@ class WorkspaceNetworkTest {
     }
 
     @Test
-    fun withNetworkOnNamesResolveAndHttpsWorks() =
+    fun withNetworkOnNamesResolveAndHttpWorks() =
         withApp { viewModel ->
             setNetwork(viewModel, true)
-            val job = finish(start(FETCH_HTTPS))
+            val job = finish(start(FETCH_HTTP))
             assertEquals(job.output, WorkspaceJobs.State.EXITED, job.status.state)
             assertEquals(job.output, 0, job.status.exitCode)
             assertTrue(job.output, "<!doctype html>" in job.output.lowercase())
@@ -74,9 +72,9 @@ class WorkspaceNetworkTest {
         withApp { viewModel ->
             setNetwork(viewModel, true)
             // The guest sends its own UDP query to 1.1.1.1 (not the stub), so the socket is moved.
-            val job = finish(start("nslookup example.com 1.1.1.1"))
+            val job = finish(start("echo nameserver 1.1.1.1 > /etc/resolv.conf; getent ahosts example.com"))
             assertEquals(job.output, 0, job.status.exitCode)
-            assertTrue(job.output, "Server:\t\t1.1.1.1" in job.output && "Name:\texample.com" in job.output)
+            assertTrue(job.output, "example.com" in job.output)
         }
 
     @Test
@@ -127,7 +125,7 @@ class WorkspaceNetworkTest {
     fun workerCannotReaimAHandedOutTcpSocket() =
         withApp { viewModel ->
             setNetwork(viewModel, true)
-            val id = start("echo start; busybox nc 1.1.1.1 80 -e /bin/cat; echo ended")
+            val id = start(HOLD_CONNECTION)
             await("command to start") { "start" in row(id).output }
             SystemClock.sleep(SETTLE_MS)
             assertFalse("the connection never opened: ${row(id).output}", row(id).status.state.terminal)
@@ -222,38 +220,26 @@ class WorkspaceNetworkTest {
             setNetwork(viewModel, true)
             // 10.0.2.2 is the emulator's host, 192.168.1.1 a typical router: the user's own networks.
             val job = finish(start(FETCH_LOCAL))
-            assertEquals(job.output, 4, Regex("Network unreachable").findAll(job.output).count())
+            assertEquals(job.output, 4, Regex("connect: Network is unreachable").findAll(job.output).count())
         }
 
     @Test
-    fun withNetworkOnCommandsAreRootAndApkAddSucceeds() =
+    fun withNetworkOnCommandsAreRootAndAptInstallSucceeds() =
         withApp { viewModel ->
             setNetwork(viewModel, true)
-            // The emulator has no IPv6 route and apk tries the AAAA answer first; pin the CDN's
-            // IPv4 address so this covers root, TLS and apk rather than the emulator network.
-            val cdn =
-                InetAddress
-                    .getAllByName("dl-cdn.alpinelinux.org")
-                    .filterIsInstance<Inet4Address>()
-                    .first()
-                    .hostAddress
-            val script =
-                "echo '$cdn dl-cdn.alpinelinux.org' >> /etc/hosts; " +
-                    "id -u; apk add --no-cache tzdata && test -f /usr/share/zoneinfo/UTC && echo apk-ok"
-            val job = finish(start(script))
+            val job = finish(start(APT_INSTALL), APT_TIMEOUT)
             assertEquals(job.output, WorkspaceJobs.State.EXITED, job.status.state)
             assertEquals(job.output, 0, job.status.exitCode)
             assertTrue(job.output, job.output.startsWith("0\n"))
-            assertTrue(job.output, "apk-ok" in job.output)
+            assertTrue(job.output, "apt-ok" in job.output)
         }
 
     @Test
     fun withNetworkOffNeitherNamesNorConnectionsWork() =
         withApp {
-            val job = finish(start("nslookup example.com 127.0.0.53; wget -T 5 -qO- http://93.184.216.34/ 2>&1"))
-            assertTrue(job.output, "SERVFAIL" in job.output)
+            val job = finish(start(FETCH_BLOCKED))
+            assertTrue(job.output, "names=2" in job.output)
             assertTrue(job.output, "Permission denied" in job.output)
-            assertFalse(job.output, "Name:\texample.com" in job.output)
         }
 
     @Test
@@ -261,7 +247,7 @@ class WorkspaceNetworkTest {
         withApp { viewModel ->
             setNetwork(viewModel, true)
             // cat blocks reading the connection, so only the connection ending can end the command.
-            val id = start("echo start; busybox nc 1.1.1.1 80 -e /bin/cat; echo ended")
+            val id = start(HOLD_CONNECTION)
             await("command to start") { "start" in row(id).output }
             SystemClock.sleep(SETTLE_MS)
             assertFalse("the connection never opened: ${row(id).output}", row(id).status.state.terminal)
@@ -274,7 +260,7 @@ class WorkspaceNetworkTest {
     fun guestListenersAreNotReachableFromTheHost() =
         withApp { viewModel ->
             setNetwork(viewModel, true)
-            val id = start("echo listening; busybox nc -l -p $PORT -s 0.0.0.0 -e /bin/cat")
+            val id = start(guestListener(PORT, "/bin/cat", "0.0.0.0"))
             await("listener") { "listening" in row(id).output }
             SystemClock.sleep(SETTLE_MS)
             assertThrows(java.io.IOException::class.java) {
@@ -335,11 +321,24 @@ class WorkspaceNetworkTest {
 
     private companion object {
         const val PORT = 18_081
-        const val FETCH_HTTPS =
-            "nslookup example.com 127.0.0.53 && wget -T 30 -qO /tmp/page https://example.com && head -c 40 /tmp/page"
+        const val FETCH_HTTP =
+            "bash -c 'exec 3<>/dev/tcp/example.com/80 && " +
+                "printf \"GET / HTTP/1.0\\r\\nHost: example.com\\r\\n\\r\\n\" >&3 && cat <&3'"
+        const val HOLD_CONNECTION =
+            "echo start; bash -c 'exec 3<>/dev/tcp/1.1.1.1/80; cat <&3'; echo ended"
+
+        // netcat-openbsd's postinst registers nc, so this also covers maintainer scripts. The
+        // emulator has no IPv6 route.
+        const val APT_INSTALL =
+            "id -u; export DEBIAN_FRONTEND=noninteractive; apt-get -qq -o Acquire::ForceIPv4=true update && " +
+                "apt-get -qq -o Acquire::ForceIPv4=true install -y --no-install-recommends netcat-openbsd && " +
+                "test -L /etc/alternatives/nc && test -z \"\$(dpkg --audit)\" && echo apt-ok"
+        const val FETCH_BLOCKED =
+            "getent hosts example.com; echo names=$?; bash -c ': </dev/tcp/93.184.216.34/80' 2>&1"
         const val FETCH_LOCAL =
-            "for ip in 10.0.2.2 192.168.1.1 169.254.1.1 100.64.0.1; do wget -T 5 -qO- http://\$ip/; done 2>&1"
+            "for ip in 10.0.2.2 192.168.1.1 169.254.1.1 100.64.0.1; do bash -c \": </dev/tcp/\$ip/80\"; done 2>&1"
         const val SETTLE_MS = 4_000L
         const val TIMEOUT = 240_000L
+        const val APT_TIMEOUT = 1_200_000L
     }
 }

@@ -1,9 +1,9 @@
 package io.github.mthli.appine
 
 /**
- * Adds extra launch environment to a workspace command without a runtime change: `/bin/busybox
- * env` applies the validated NAME=VALUE entries. The reserved names are the ones a workspace
- * command already receives.
+ * Adds extra launch environment to a workspace command without a runtime change: `/usr/bin/env`
+ * applies the validated NAME=VALUE entries. The reserved names are the ones a workspace command
+ * already receives.
  */
 internal object WorkspaceCommandEnv {
     private const val MAX_ENV = 32
@@ -11,7 +11,7 @@ internal object WorkspaceCommandEnv {
     private const val MAX_ENTRY_BYTES = 1089
     private const val MAX_TOTAL_BYTES = 4096
     private val RESERVED = setOf("PATH", "HOME", "USER", "PORTHOLE_DATA")
-    private val WRAPPER = arrayOf("/bin/busybox", "env")
+    private const val WRAPPER = "/usr/bin/env"
 
     fun withEnv(
         argv: Array<String>,
@@ -19,7 +19,7 @@ internal object WorkspaceCommandEnv {
     ): Array<String>? {
         if (!MachineProtocol.validArgv(argv)) return null
         if (env.isNotEmpty() && (env.size > MAX_ENV || !validEnv(env))) return null
-        val wrapped = if (env.isEmpty()) argv else WRAPPER + env + argv
+        val wrapped = if (env.isEmpty()) argv else arrayOf(WRAPPER) + env + argv
         return wrapped.takeIf { it.size <= MachineProtocol.MAX_ARGUMENTS }
     }
 

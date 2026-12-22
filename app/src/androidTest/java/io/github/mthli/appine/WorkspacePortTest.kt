@@ -120,7 +120,7 @@ class WorkspacePortTest {
     }
 
     private fun startListener(handler: String): String {
-        val script = "echo listening; /bin/busybox nc -l -p $PORT -s 127.0.0.1 -e $handler"
+        val script = guestListener(PORT, handler)
         val start = runBlocking { jobs.startFromHost(workspace, store, listOf("sh", "-c", script), "") }
         assertEquals(WorkspaceJobs.StartCode.ACCEPTED, start.code)
         val id = checkNotNull(start.jobId)

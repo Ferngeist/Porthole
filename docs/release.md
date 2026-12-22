@@ -78,9 +78,9 @@ It checks, with `aapt2`, `unzip`, `zipalign` and `apksigner` from the newest SDK
 
 - manifest package `com.tamimarafat.porthole`, `versionCode`, `versionName`, SDK levels;
 - native libraries are `arm64-v8a` only and include `libappine.so`;
-- `assets/rootfs.tgz` matches the Alpine version and SHA-256 pinned in
-  `vendor/appine/scripts/fetch-rootfs`;
-- `assets/notices/` contains the upstream notices, AGPL-3.0 text and Porthole's license;
+- `assets/rootfs.tgz` matches the Debian version and SHA-256 pinned in
+  `scripts/fetch-seed`;
+- `assets/notices/` contains the upstream notices, the Debian package and source list, AGPL-3.0 text and Porthole's license;
 - `zipalign -c -P 16 4` passes (4-byte alignment and 16 KB page-aligned uncompressed `.so`);
 - `apksigner verify --print-certs` passes and prints the signer certificate SHA-256;
 - prints the APK SHA-256.
@@ -119,7 +119,7 @@ gh release create v0.1.0 \
 ```
 
 The notes must include: version name and `versionCode`, commit and tag, APK SHA-256,
-signer certificate SHA-256, Alpine seed version and SHA-256, inspection result, device
+signer certificate SHA-256, Debian seed version and SHA-256, inspection result, device
 model/Android version/results against the same APK SHA-256, a note that it is unsigned
 by a Play/store key and installed by sideload, where the AGPL-3.0 source for the tag is,
 and the known pre-alpha limitations. Never commit an APK or keystore.
@@ -133,7 +133,7 @@ Porthole v0.1.0 (versionCode 1), pre-alpha, sideload APK.
 - APK: app-release.apk
 - APK SHA-256:
 - Signer certificate SHA-256:
-- Alpine seed: <version> sha256 <digest>
+- Debian seed: <version> sha256 <digest>
 - Checks: scripts/inspect-release.sh passed (manifest, ARM64-only libs, notices, alignment, signature)
 - Device: <model>, Android <version>, APK SHA-256 <digest>: <results>
 - Source (AGPL-3.0): https://github.com/Ferngeist/porthole/tree/v0.1.0

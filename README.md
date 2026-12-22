@@ -1,12 +1,12 @@
 # Porthole
 
-Porthole runs ARM64 Linux workloads on Android: persistent Alpine workspaces, commands that can keep running, and app-owned workspaces that other apps can reach through Porthole when you allow it.
+Porthole runs ARM64 Linux workloads on Android: persistent Debian workspaces, commands that can keep running, and app-owned workspaces that other apps can reach through Porthole when you allow it.
 
 > **Status: pre-alpha.**
 
 ## What's here
 
-- `app/`: the Android app for persistent Alpine workspaces.
+- `app/`: the Android app for persistent Debian workspaces.
 - `porthole-api/`: the contract version 2 workspace API.
 - `exampleClient/`: the documented gateway client example using only public contract version 2.
 - `portholeClient/`: the smaller standalone client used by the app's device tests.
@@ -15,6 +15,7 @@ Porthole runs ARM64 Linux workloads on Android: persistent Alpine workspaces, co
 
 ## Upgrading
 
+New workspaces start from Debian 13. Workspaces created from the earlier Alpine base stay on Alpine.
 Upgrading keeps existing workspaces and their guest files, including saved workspace notes.
 Workspace note editing has been removed, so unsaved editor drafts are discarded on upgrade.
 
@@ -43,7 +44,7 @@ If you cloned without `--recursive`, run `git submodule update --init` first.
 ./gradlew :app:assembleDebug
 ```
 
-The first build downloads the Alpine minirootfs with `vendor/appine/scripts/fetch-rootfs`, which checks it against the SHA-256 pinned in that script, and packages it with `libappine.so`. The APK is `app/build/outputs/apk/debug/app-debug.apk`.
+The first build downloads the Debian 13 root filesystem (47.5 MB) with `scripts/fetch-seed`, which checks it against the SHA-256 pinned in that script, and packages it with `libappine.so`. The APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Connect from another Android app
 

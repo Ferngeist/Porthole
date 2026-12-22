@@ -2,8 +2,9 @@
 
 Porthole contract version 2 lets an Android app provision a private Linux workspace, install and
 supervise a gateway, reach its loopback ports and reconnect after the client exits. The v0.1 guest
-base is Alpine (musl); the example relies only on its `/bin/sh` and busybox, not glibc. Porthole does
-not know about gateways or installers: the app drives both with commands in its workspace. The
+base is Debian 13 (glibc, `apt`); it includes `bash` and Perl but not `curl`, `ca-certificates`,
+Node.js or Python. Workspaces created by earlier builds stay on Alpine (`apk`), so an installer that
+must support both should read `/etc/os-release`. Porthole does not know about gateways or installers: the app drives both with commands in its workspace. The
 user only approves access in Porthole and manages permissions or revocation there.
 
 The complete example is the `exampleClient` module (`com.tamimarafat.porthole.example`).
@@ -39,8 +40,8 @@ buttons in order:
 
 1. **Request workspace** asks Porthole for the key `gateway` with the network switch requested.
 2. **Install gateway** runs a setup command inside the workspace. The example writes a
-   self-contained `/usr/local/bin/porthole-gateway` using the guest's busybox `nc`. A real app
-   substitutes its own installer command (for example `apk add` or a download), with network
+   self-contained `/usr/local/bin/porthole-gateway` using the guest's Perl. A real app
+   substitutes its own installer command (for example `apt-get install` or a download), with network
    requested if the installer needs the internet.
 3. **Start gateway** starts that command with keep running enabled.
 4. **Connect** opens a port stream to IPv4 guest loopback (`127.0.0.1`) port 8787 and sends

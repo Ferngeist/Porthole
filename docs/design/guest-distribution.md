@@ -10,6 +10,12 @@ Upstream Appine's earlier Debian work is reachable in the fork history from
 `fabeedc9` (the commit `UPSTREAM.md` names as the fork point), before `9ad5e6d6`
 removed upstream's Android app and design rounds.
 
+## Decision
+
+On 2026-12-21 the user chose Debian 13.7 for new workspaces in v0.1, bundled in the APK. Existing
+Alpine workspaces stay as they are. `scripts/fetch-seed` pins the seed. The rest of this document is
+the research as it stood before the switch.
+
 ## Recommendation
 
 **Adopt Debian 13 (trixie) for new workspaces**, pinned to the Debian 13.7

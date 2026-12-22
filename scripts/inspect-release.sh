@@ -114,7 +114,7 @@ else
     pass "native libs (arm64-v8a only): $(tr '\n' ' ' <<<"$libs")"
 fi
 
-fetch="$root/vendor/appine/scripts/fetch-rootfs"
+fetch="$root/scripts/fetch-seed"
 want_version=$(sed -n 's/^version=//p' "$fetch")
 want_digest=$(sed -n 's/^sha256=//p' "$fetch")
 if [ "$(grep -cx 'assets/rootfs.tgz' <<<"$entries")" -eq 0 ]; then
@@ -122,13 +122,13 @@ if [ "$(grep -cx 'assets/rootfs.tgz' <<<"$entries")" -eq 0 ]; then
 else
     got_digest=$(unzip -p "$apk" assets/rootfs.tgz | sha256sum | cut -d' ' -f1)
     if [ "$got_digest" = "$want_digest" ]; then
-        pass "Alpine seed $want_version sha256 $got_digest"
+        pass "Debian seed $want_version sha256 $got_digest"
     else
-        fail "Alpine seed sha256 $got_digest != pinned $want_digest"
+        fail "Debian seed sha256 $got_digest != pinned $want_digest"
     fi
 fi
 
-for notice in appine.html porthole-license.txt; do
+for notice in appine.html debian.txt porthole-license.txt; do
     if [ "$(grep -cx "assets/notices/$notice" <<<"$entries")" -eq 0 ]; then
         fail "assets/notices/$notice missing"
     fi

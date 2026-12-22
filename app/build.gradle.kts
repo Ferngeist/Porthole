@@ -1,6 +1,5 @@
 import org.gradle.api.tasks.Sync
 import org.gradle.process.ExecOperations
-import java.io.ByteArrayOutputStream
 import java.util.Properties
 
 plugins {
@@ -10,15 +9,6 @@ plugins {
 
 val native = evaluationDependsOn(":native")
 val vendor = rootProject.layout.projectDirectory.dir("vendor/appine")
-
-// The guest base names the immutable seed/runtime contract. Derive its seed version from the same
-// fetch-rootfs manifest the seed fetch pins; appine-1 is Porthole's import/runtime contract
-// revision and is bumped with it.
-val seedVersion =
-    Regex("(?m)^version=([0-9A-Za-z._-]+)$")
-        .find(vendor.file("scripts/fetch-rootfs").asFile.readText())
-        ?.groupValues
-        ?.get(1) ?: error("Missing Alpine version in fetch-rootfs")
 
 // Release signing stays out of Git: keystore.properties in the repo root (gitignored) or
 // PORTHOLE_KEYSTORE_FILE, PORTHOLE_KEYSTORE_PASSWORD, PORTHOLE_KEY_ALIAS, PORTHOLE_KEY_PASSWORD.
@@ -78,7 +68,6 @@ android {
         versionName = "0.1.0"
         ndk.abiFilters += "arm64-v8a"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "GUEST_BASE", "\"alpine-$seedVersion-appine-1\"")
     }
 
     signingConfigs {
@@ -145,35 +134,27 @@ abstract class StagePortholeFiles : Sync() {
     }
 }
 
-/** Fetches the Alpine minirootfs; fetch-rootfs checks it (also a cached copy) against its sha256 pin. */
-abstract class FetchAlpineSeed : DefaultTask() {
+/** Fetches the Debian rootfs and lists its packages; the script checks it against its sha256 pin. */
+abstract class FetchSeed : DefaultTask() {
     @get:InputFile
     abstract val script: RegularFileProperty
 
-    @get:OutputFile
-    abstract val seed: RegularFileProperty
+    @get:OutputDirectory
+    abstract val directory: DirectoryProperty
 
     @get:Inject
     abstract val exec: ExecOperations
 
     @TaskAction
     fun fetch() {
-        val output = ByteArrayOutputStream()
-        val cache = temporaryDir
-        exec.exec {
-            commandLine("sh", script.get().asFile, "--minirootfs-only", cache)
-            standardOutput = output
-        }
-        val fetched = File(output.toString().lines().last { it.isNotBlank() })
-        check(fetched.parentFile == cache) { "fetch-rootfs wrote outside its cache: $fetched" }
-        fetched.copyTo(seed.get().asFile, overwrite = true)
+        exec.exec { commandLine("sh", script.get().asFile, directory.get().asFile) }
     }
 }
 
 val seed =
-    tasks.register<FetchAlpineSeed>("fetchAlpineSeed") {
-        script.set(vendor.file("scripts/fetch-rootfs"))
-        seed.set(layout.buildDirectory.file("alpine/rootfs.tgz"))
+    tasks.register<FetchSeed>("fetchSeed") {
+        script.set(rootProject.file("scripts/fetch-seed"))
+        directory.set(layout.buildDirectory.dir("seed"))
     }
 val nativeApi =
     tasks.register<StagePortholeFiles>("stagePortholeNativeApi") {
@@ -193,7 +174,11 @@ val debugLibraries =
 val assets =
     tasks.register<StagePortholeFiles>("stagePortholeAssets") {
         from(seed)
-        from(vendor.dir("android/app/src/main/assets/notices")) { into("notices") }
+        from(vendor.dir("android/app/src/main/assets/notices")) {
+            into("notices")
+            // The app shows no notice index, and the seed is Debian, not Alpine.
+            exclude("alpine.html", "index.json")
+        }
         from(rootProject.file("LICENSE")) {
             into("notices")
             rename { "porthole-license.txt" }

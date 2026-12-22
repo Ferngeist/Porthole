@@ -106,7 +106,7 @@ class WorkspaceDetachTest {
                     listOf(
                         "/bin/sh",
                         "-c",
-                        "echo listening; /bin/busybox nc -l -p $PORT -s 127.0.0.1 -e /bin/cat",
+                        guestListener(PORT, "/bin/cat"),
                     ),
                     "",
                     keepRunning = true,

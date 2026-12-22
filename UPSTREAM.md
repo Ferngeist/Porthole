@@ -10,4 +10,6 @@ The fork's commits on top of that revision record every local change:
 - gives workspace machines a brokered host network with a network-off op, refuses non-global host dials, and runs workspace commands as guest root;
 - renames the runtime's Porthole-specific names and documents Porthole's build paths.
 
-The fetch script verifies `alpine-minirootfs-3.24.3-aarch64.tar.gz` against its pinned SHA-256 digest `4d3f80afaebd447c5591a63a73bde380a149fe8b2d85488cafabb2ff97551f50`. The rootfs contains packages with individual licenses recorded in its APK package database.
+## Debian guest base
+
+New workspaces start from the unmodified Debian 13.7 arm64 root filesystem built by [debuerreotype](https://github.com/debuerreotype/docker-debian-artifacts), pinned by commit and SHA-256 in `scripts/fetch-seed` and shipped in the APK. Its packages keep their individual licenses, recorded in the archive under `usr/share/doc`; the build lists every package with its source version in `assets/notices/debian.txt`.

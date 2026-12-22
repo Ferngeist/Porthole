@@ -57,7 +57,7 @@ internal object Machines {
         context: Context,
         store: File,
     ): Machine {
-        check(Looper.myLooper() != Looper.getMainLooper()) { "Cannot bind Alpine on the main thread" }
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Cannot bind a workspace on the main thread" }
         val canonical = store.canonicalFile.path
         val (lifecycle, gate) = locksFor(canonical)
         var entry: Entry? = null
@@ -66,7 +66,7 @@ internal object Machines {
         try {
             entry =
                 gate.withLock {
-                    check(active[canonical] == null) { "Workspace already has an active Alpine worker" }
+                    check(active[canonical] == null) { "Workspace already has an active worker" }
                     Entry(Machine.create(context, File(canonical)), exclusive = true)
                         .apply { holds = 1 }
                         .also { active[canonical] = it }
@@ -273,7 +273,7 @@ internal object Machines {
                 gate.withLock {
                     val current = active[canonical] ?: return@withLock null
                     check(current.machine.closing || current.closing || current.doomed) {
-                        "Workspace has an active Alpine worker"
+                        "Workspace has an active worker"
                     }
                     current.closing = true
                     current.machine.beginClose()

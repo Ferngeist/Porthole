@@ -55,6 +55,9 @@ internal class LocalWorkspace(
         try {
             context.assets.open("rootfs.tgz").use { input -> seed.outputStream().use { input.copyTo(it) } }
             NativeStore.importRootfs(staging.path, seed.path)
+            for ((path, text) in SEED_CONFIG) {
+                NativeStore.writeFile(staging.path, path, text.toByteArray(), CONFIG_MODE, true)
+            }
             NativeStore.syncRootfs(staging.path)
             Os.rename(staging.path, store.path)
             val directory = Os.open(root.path, OsConstants.O_RDONLY, 0)
@@ -78,6 +81,15 @@ internal class LocalWorkspace(
 
     internal companion object {
         private val order = Any()
+
+        /** The seed names public DNS servers; 127.0.0.53 is the runtime's stub, which uses Android's resolver. */
+        private val SEED_CONFIG =
+            mapOf(
+                "/etc/resolv.conf" to "nameserver 127.0.0.53\n",
+                "/etc/hosts" to "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n",
+                "/etc/hostname" to "localhost\n",
+            )
+        private const val CONFIG_MODE = 0b110_100_100
         private val NAME = Regex("^[a-z0-9][a-z0-9-]{0,31}$")
 
         fun directory(context: Context): File = File(context.noBackupFilesDir, "workspaces")

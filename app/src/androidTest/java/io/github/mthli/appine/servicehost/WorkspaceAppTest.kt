@@ -26,6 +26,7 @@ import io.github.mthli.appine.WorkspaceJobs
 import io.github.mthli.appine.WorkspaceNetworkSwitch
 import io.github.mthli.appine.WorkspaceOwnerRecord
 import io.github.mthli.appine.WorkspaceOwners
+import io.github.mthli.appine.guestListener
 import io.github.mthli.appine.ignoresBatteryOptimizations
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -46,9 +47,10 @@ class WorkspaceAppTest {
     private val context = instrumentation.targetContext
     private val key = "ui-${UUID.randomUUID().toString().take(8)}"
     private val listener =
-        "/bin/busybox nc -l -p $GUEST_PORT -s 127.0.0.1 -e " +
-            "/bin/sh -c 'printf \"HTTP/1.0 200 OK\\r\\n\\r\\nready\\n\"; sleep 60' & " +
-            "sleep 1; echo listener-ready; wait"
+        guestListener(
+            GUEST_PORT,
+            "/bin/sh -c 'printf \"HTTP/1.0 200 OK\\r\\n\\r\\nready\\n\"; sleep 60'",
+        ) + " & sleep 1; echo listener-ready; wait"
     private var workspace: String? = null
     private var wasExempt = true
 

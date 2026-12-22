@@ -1016,9 +1016,9 @@ class LocalWorkspaceTest {
             assertEquals(firstNote.toList(), NativeStore.readFile(firstStore.path, NOTE_PATH)?.toList())
             assertEquals(secondNote.toList(), NativeStore.readFile(secondStore.path, NOTE_PATH)?.toList())
 
-            NativeStore.writeFile(firstStore.path, "/etc/alpine-release", "3.22.101\n".toByteArray(), 420, true)
-            NativeStore.writeFile(secondStore.path, "/etc/alpine-release", "3.22.102\n".toByteArray(), 420, true)
-            val guestScript = "cat /etc/alpine-release; uname -m"
+            NativeStore.writeFile(firstStore.path, "/etc/debian_version", "3.22.101\n".toByteArray(), 420, true)
+            NativeStore.writeFile(secondStore.path, "/etc/debian_version", "3.22.102\n".toByteArray(), 420, true)
+            val guestScript = "cat /etc/debian_version; uname -m"
             Machines.bind(context, firstStore).use { a ->
                 Machines.bind(context, secondStore).use { b ->
                     assertTrue(setOf(Process.myUid(), a.uid, b.uid).size == 3)

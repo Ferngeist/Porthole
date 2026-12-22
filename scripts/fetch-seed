@@ -1,0 +1,56 @@
+#!/bin/sh
+# Downloads the Debian rootfs that new workspaces start from, checks it against the sha256 pinned
+# here, and writes rootfs.tgz and notices/debian.txt to the output directory.
+# Usage: scripts/fetch-seed <output directory>
+#
+# The rootfs is built by debuerreotype, which also builds Debian's official Docker images. To
+# upgrade, change version, commit and sha256 together.
+set -eu
+
+version=13.7
+commit=e36653f9967231373aeba7cff2102fd004ac4f4a
+sha256=dfb68c024d5cdf4872bb7f0be8d63874aa6d0b7a0050f1b06169573e34ea543a
+url=https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/$commit/trixie/oci/blobs/rootfs.tar.gz
+
+out=${1:?usage: $0 <output directory>}
+seed=$out/rootfs.tgz
+mkdir -p "$out/notices"
+
+digest() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum "$1"
+    else
+        shasum -a 256 "$1"
+    fi | cut -d' ' -f1
+}
+
+if ! { [ -f "$seed" ] && [ "$(digest "$seed")" = "$sha256" ]; }; then
+    curl -fsSL --retry 3 -o "$seed.part" "$url"
+    if [ "$(digest "$seed.part")" != "$sha256" ]; then
+        echo "fetch-seed: sha256 mismatch for $url: got $(digest "$seed.part")" >&2
+        rm -f "$seed.part"
+        exit 1
+    fi
+    mv "$seed.part" "$seed"
+fi
+
+{
+    cat <<EOF
+Debian $version (arm64)
+
+New workspaces start from an unmodified Debian root filesystem, assets/rootfs.tgz in this APK:
+$url
+sha256 $sha256
+
+Each package keeps its own license. The texts are in that archive: usr/share/doc/<package>/copyright
+and usr/share/common-licenses. The source of every package listed below is at
+https://snapshot.debian.org/package/<source>/<source version>/
+
+package version source source-version
+EOF
+    tar -xzOf "$seed" var/lib/dpkg/status | awk '
+        /^Package: / { package = $2; source = $2; sourceVersion = "" }
+        /^Source: / { source = $2; sourceVersion = $3; gsub(/[()]/, "", sourceVersion) }
+        /^Version: / { version = $2 }
+        /^$/ { print package, version, source, (sourceVersion == "" ? version : sourceVersion) }'
+} >"$out/notices/debian.txt"

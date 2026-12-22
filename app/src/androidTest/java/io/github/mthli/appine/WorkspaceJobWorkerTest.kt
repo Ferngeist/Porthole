@@ -69,7 +69,7 @@ class WorkspaceJobWorkerTest {
                         "/bin/sh",
                         "-c",
                         """
-                        /bin/busybox setsid /bin/sh -c 'echo child:${'$'}${'$'}; exec sleep 1000' &
+                        /usr/bin/setsid /bin/sh -c 'echo child:${'$'}${'$'}; exec sleep 1000' &
                         wait
                         """.trimIndent(),
                     ),
@@ -108,7 +108,7 @@ class WorkspaceJobWorkerTest {
                         "/bin/sh",
                         "-c",
                         """
-                        /bin/busybox setsid /bin/sh -c 'echo detached-ready; while [ ! -e release ]; do sleep 0.05; done; echo detached-done' &
+                        /usr/bin/setsid /bin/sh -c 'echo detached-ready; while [ ! -e release ]; do sleep 0.05; done; echo detached-done' &
                         exit 7
                         """.trimIndent(),
                     ),

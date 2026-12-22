@@ -23,7 +23,7 @@ import kotlin.concurrent.withLock
 
 private const val WORKER_DEATH_TIMEOUT_SECONDS = 10L
 internal const val WORKER_DEATH_TIMEOUT_MS = WORKER_DEATH_TIMEOUT_SECONDS * 1_000L
-private const val WORKER_DISCONNECTED = "Alpine worker disconnected"
+private const val WORKER_DISCONNECTED = "Workspace worker disconnected"
 
 /** Binder transport and request correlation for one isolated worker generation. */
 internal class MachineTransport(
@@ -98,7 +98,7 @@ internal class MachineTransport(
                 connection,
             )
         binding = true
-        check(bound) { "Cannot bind isolated Alpine worker" }
+        check(bound) { "Cannot bind isolated workspace worker" }
         val remote = connected.get(WORKER_DEATH_TIMEOUT_SECONDS, SECONDS)
         remote.linkToDeath(death, 0)
         worker = remote
@@ -166,7 +166,7 @@ internal class MachineTransport(
     fun awaitDeathConfirmed() {
         if (worker == null) return
         check(dead.await(WORKER_DEATH_TIMEOUT_MS, MILLISECONDS)) {
-            "Alpine worker death was not confirmed"
+            "Workspace worker death was not confirmed"
         }
     }
 
