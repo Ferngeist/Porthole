@@ -65,7 +65,7 @@ Porthole after exits and reboots when permissions allow.
 
 [Client integration](docs/client-integration.md) documents the contract version 2 flow and how
 to handle restricted background execution, permission recovery and revoked access. For any
-client, declare `com.tamimarafat.porthole.discovery` as a provider under `<queries>` and request
+client, declare the package `com.tamimarafat.porthole` under `<queries>` and request
 the `com.tamimarafat.porthole.permission.CONNECT_SERVICE` permission in the manifest. Call
 `requestWorkspace`, `workspace`, `run`, `read` and `stop` on the provider as defined by
 [WorkspaceApi](porthole-api/src/main/java/com/tamimarafat/porthole/api/WorkspaceApi.kt), and open

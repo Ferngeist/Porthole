@@ -12,14 +12,18 @@ It uses only the public API in `porthole-api`; no Porthole internal class is ref
 
 ## Client manifest
 
-Declare the provider authority and request Porthole's normal permission:
+Declare Porthole's package and request Porthole's normal permission:
 
 ```xml
 <uses-permission android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
 <queries>
-    <provider android:authorities="com.tamimarafat.porthole.discovery" />
+    <package android:name="com.tamimarafat.porthole" />
 </queries>
 ```
+
+Declare the package, not the provider authority: Android 11 forgets `<provider>` queries at the
+second boot after the client is installed, and the client then cannot find Porthole until it is
+reinstalled.
 
 Calls go to `WorkspaceApi.URI` (`content://com.tamimarafat.porthole.discovery/workspace`) with
 `ContentResolver.call`. Port streams use `ContentResolver.openFileDescriptor` with
