@@ -45,9 +45,10 @@ class WorkspaceJobWorkerTest {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
             assumeTrue("needs 1 GiB free", info.availMem - info.threshold > 1024L * 1024 * 1024)
-            // The pool's limit arrives with each step; dd's 256 MiB buffer is over it at once.
-            val script = "dd if=/dev/zero of=/dev/null bs=256M count=1000 2>/dev/null; echo rc=${'$'}?"
-            val hog = Reader(worker, "hog", arrayOf("/bin/sh", "-c", script), memoryLimit = 128L * 1024 * 1024)
+            // The pool's limit arrives with each step; dd's 512 MiB buffer is over it at once, while the
+            // worker's own translated code, up to about 70 MiB, stays well under.
+            val script = "dd if=/dev/zero of=/dev/null bs=512M count=1000 2>/dev/null; echo rc=${'$'}?"
+            val hog = Reader(worker, "hog", arrayOf("/bin/sh", "-c", script), memoryLimit = 256L * 1024 * 1024)
             assertTrue(hog.step().getLong("memoryUsed") > 0)
             val ended = hog.until { next, _ -> next.getInt("state") != MachineProtocol.LIVE }
             assertEquals(MachineProtocol.EXITED, ended.getInt("state"))
