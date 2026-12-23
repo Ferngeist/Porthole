@@ -64,13 +64,13 @@ internal class MachineSession(
             check(!state.closing)
             if (initialized) return
             val remote = checkNotNull(transport.remote)
-            val storage = broker ?: WorkspaceNative.Broker(store.path, remote, transport.uid).also { broker = it }
+            val storage = broker ?: WorkspaceNative.Broker(store.path, remote).also { broker = it }
             val internet = network(remote)
             val reply =
                 transport.request(
                     MachineProtocol.INIT,
                     Bundle().apply {
-                        putBinder(INIT_KEY_STORE, storage.endpoint)
+                        putParcelable(INIT_KEY_STORE, storage.guestSocket)
                         putBinder(INIT_KEY_NETWORK, internet.endpoint)
                         putLong(INIT_KEY_MEMORY_LIMIT, memoryLimit)
                     },

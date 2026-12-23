@@ -77,7 +77,8 @@ class AppineWorkerService : Service() {
         caller: Messenger,
         requestId: Long,
     ) {
-        val store = request.data.getBinder("store") ?: return
+        @Suppress("DEPRECATION")
+        val store = request.data.getParcelable<ParcelFileDescriptor>("store") ?: return
         val network = request.data.getBinder("network")
         val memoryLimit = request.data.getLong("memoryLimit")
         engine().init(store, network, memoryLimit) { reply ->

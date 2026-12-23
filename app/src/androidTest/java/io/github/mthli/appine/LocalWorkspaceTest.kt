@@ -399,7 +399,7 @@ class LocalWorkspaceTest {
             realWorker = privateField(machineTransport, "worker") as IBinder
             setPrivateField(machineTransport, "worker", deadWorker)
             val session = checkNotNull(privateField(current, "session"))
-            val lagging = WorkspaceNative.Broker(store.path, deadWorker, 1000)
+            val lagging = WorkspaceNative.Broker(store.path, deadWorker)
             broker = lagging
             setPrivateField(session, "broker", lagging)
             // Skipping socket shutdown leaves the real server thread parked, as if shutdown lagged.

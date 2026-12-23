@@ -90,21 +90,18 @@ internal class AppineWorkerMachine(
     private val buffer = ByteArray(64 * 1024)
 
     fun init(
-        store: IBinder,
+        store: ParcelFileDescriptor,
         network: IBinder?,
         memoryLimit: Long,
         reply: (Bundle) -> Unit,
     ) = execute {
-        if (machine == 0L) {
-            NativeLibrary.ensureLoaded()
-            machine =
-                WorkspaceNative.start(
-                    WorkspaceNative.Client(store),
-                    memoryLimit,
-                    network?.let(WorkspaceNative::Network),
-                )
-            check(machine != 0L)
-            executor.scheduleWithFixedDelay({ guarded { drain() } }, 0, JOB_POLL_INTERVAL_MS, MILLISECONDS)
+        store.use {
+            if (machine == 0L) {
+                NativeLibrary.ensureLoaded()
+                machine = WorkspaceNative.start(it.fd, memoryLimit, network?.let(WorkspaceNative::Network))
+                check(machine != 0L)
+                executor.scheduleWithFixedDelay({ guarded { drain() } }, 0, JOB_POLL_INTERVAL_MS, MILLISECONDS)
+            }
         }
         reply(Bundle().apply { putInt("privatePathErrno", privatePathErrno()) })
     }

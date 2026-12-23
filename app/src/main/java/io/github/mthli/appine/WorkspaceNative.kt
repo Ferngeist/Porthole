@@ -1,6 +1,5 @@
 package io.github.mthli.appine
 
-import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
@@ -22,11 +21,12 @@ internal object WorkspaceNative {
     }
 
     /**
-     * [memoryLimit] in bytes caps the worker's anonymous memory; 0 keeps the kernel default. With a
-     * [network] the guest may reach the internet through the host; without one its sockets stay private.
+     * [storeFd] is the worker's end of [Broker.guestSocket]. [memoryLimit] in bytes caps the worker's
+     * anonymous memory; 0 keeps the kernel default. With a [network] the guest may reach the internet
+     * through the host; without one its sockets stay private.
      */
     @JvmStatic external fun start(
-        transport: Client,
+        storeFd: Int,
         memoryLimit: Long,
         network: Network?,
     ): Long
@@ -44,13 +44,8 @@ internal object WorkspaceNative {
         store: String,
         socketFd: Int,
         hostFd: Int,
+        lifetimeFd: Int,
     )
-
-    @JvmStatic private external fun relay(
-        socketFd: Int,
-        data: ByteArray,
-        fd: Int,
-    ): Reply
 
     @JvmStatic private external fun relayFile(
         socketFd: Int,
@@ -71,41 +66,6 @@ internal object WorkspaceNative {
         stagedFd: Int = -1,
     ): ByteArray =
         if (broker == null) idleFile(store.canonicalPath, data, stagedFd) else broker.fileCommand(data, stagedFd)
-
-    class Reply(
-        @JvmField val data: ByteArray,
-        @JvmField val fd: Int,
-    )
-
-    class Client(
-        private val endpoint: IBinder,
-    ) {
-        @Synchronized
-        fun exchange(
-            data: ByteArray,
-            fd: Int,
-        ): Reply {
-            require(data.size in 1..MAX_FRAME)
-            val request = Parcel.obtain()
-            val response = Parcel.obtain()
-            try {
-                request.writeInterfaceToken(DESCRIPTOR)
-                request.writeByteArray(data)
-                (if (fd >= 0) ParcelFileDescriptor.fromFd(fd) else null).use {
-                    request.writeTypedObject(it, 0)
-                }
-                check(endpoint.transact(IBinder.FIRST_CALL_TRANSACTION, request, response, 0))
-                response.readException()
-                return Reply(
-                    readFrame(response),
-                    response.readTypedObject(ParcelFileDescriptor.CREATOR)?.use { it.detachFd() } ?: -1,
-                )
-            } finally {
-                response.recycle()
-                request.recycle()
-            }
-        }
-    }
 
     /** The errno and raw answer of one DNS query; a nonzero errno has no answer. */
     class DnsReply(
@@ -186,22 +146,25 @@ internal object WorkspaceNative {
         }
     }
 
-    /** The socket pair and store path never leave the host. */
+    /** Serves the store to one worker over a private socket; the store path never leaves the host. */
     class Broker(
         store: String,
         private val worker: IBinder,
-        private val uid: Int,
     ) {
         private val accepting = AtomicBoolean(true)
         private val sockets = ParcelFileDescriptor.createSocketPair()
         private val hostSockets = ParcelFileDescriptor.createSocketPair()
+        private val lifetime = ParcelFileDescriptor.createSocketPair()
         private val hostPeer = hostSockets[1]
-        private val peer = sockets[1]
+
+        /** The worker's end, for that worker only: whoever holds it can use the store. */
+        val guestSocket: ParcelFileDescriptor = sockets[1]
 
         @Volatile
         private var socketClosed = false
-        private val endpointLock = ReentrantLock()
         private val commandLock = ReentrantLock()
+
+        private var guestStopped = false
 
         @Volatile private var hostStopped = false
 
@@ -210,69 +173,48 @@ internal object WorkspaceNative {
             thread(name = "porthole-store") {
                 sockets[0].use { guest ->
                     hostSockets[0].use { host ->
-                        try {
-                            serveFiles(store, guest.fd, host.fd)
-                        } catch (error: IOException) {
-                            failure = error
+                        lifetime[0].use { life ->
+                            try {
+                                serveFiles(store, guest.fd, host.fd, life.fd)
+                            } catch (error: IOException) {
+                                failure = error
+                            }
                         }
                     }
                 }
             }
 
-        val endpoint: IBinder =
-            object : Binder() {
-                override fun onTransact(
-                    code: Int,
-                    data: Parcel,
-                    reply: Parcel?,
-                    flags: Int,
-                ): Boolean =
-                    endpointLock.withLock {
-                        if (code != IBinder.FIRST_CALL_TRANSACTION || reply == null) {
-                            return@withLock super.onTransact(code, data, reply, flags)
-                        }
-                        if (!accepting.get() || Binder.getCallingUid() != uid || !worker.isBinderAlive) {
-                            throw SecurityException("Not the live workspace worker")
-                        }
-                        data.enforceInterface(DESCRIPTOR)
-                        val bytes = readFrame(data)
-                        val result =
-                            data.readTypedObject(ParcelFileDescriptor.CREATOR).use {
-                                require(data.dataAvail() == 0) { "Unexpected workspace request data" }
-                                try {
-                                    relay(peer.fd, bytes, it?.fd ?: -1)
-                                } catch (error: IOException) {
-                                    revoke()
-                                    throw IllegalStateException("Workspace storage relay failed", error)
-                                }
-                            }
-                        (if (result.fd >= 0) ParcelFileDescriptor.adoptFd(result.fd) else null).use {
-                            check(result.data.size <= MAX_FRAME)
-                            reply.writeNoException()
-                            reply.writeByteArray(result.data)
-                            reply.writeTypedObject(it, 0)
-                        }
-                        true
-                    }
-            }
-
         fun revoke() {
             accepting.set(false)
+            stopGuestCalls()
             stopHostCalls()
         }
+
+        /** The server keeps the store until [closeSockets]: the worker may still write open objects. */
+        private fun stopGuestCalls() =
+            synchronized(guestSocket) {
+                if (!guestStopped) {
+                    shutdown(guestSocket)
+                    guestStopped = true
+                }
+            }
 
         private fun stopHostCalls() =
             synchronized(hostPeer) {
                 if (!hostStopped) {
                     // Wake the duplicated JNI descriptor without closing it or releasing guest mappings.
-                    try {
-                        Os.shutdown(hostPeer.fileDescriptor, OsConstants.SHUT_RDWR)
-                    } catch (error: ErrnoException) {
-                        if (error.errno != OsConstants.ENOTCONN) throw error
-                    }
+                    shutdown(hostPeer)
                     hostStopped = true
                 }
             }
+
+        private fun shutdown(socket: ParcelFileDescriptor) {
+            try {
+                Os.shutdown(socket.fileDescriptor, OsConstants.SHUT_RDWR)
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.ENOTCONN) throw error
+            }
+        }
 
         fun fileCommand(
             data: ByteArray,
@@ -297,7 +239,7 @@ internal object WorkspaceNative {
             check(!server.isAlive) { "Workspace storage did not close" }
         }
 
-        /** Closes sockets without waiting for relays and reports whether the server thread exited. */
+        /** Closes sockets without waiting for host calls and reports whether the server thread exited. */
         fun joinReady(): Boolean {
             check(!worker.isBinderAlive)
             return closeSockets(blocking = false) && !server.isAlive
@@ -305,55 +247,27 @@ internal object WorkspaceNative {
 
         private fun closeSockets(blocking: Boolean): Boolean {
             if (socketClosed) return true
-            // Wake a relay before acquiring its monitor, but only after the worker has died.
-            try {
-                Os.shutdown(peer.fileDescriptor, OsConstants.SHUT_RDWR)
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.ENOTCONN) throw error
+            stopGuestCalls()
+            if (blocking) {
+                commandLock.lock()
+            } else if (!commandLock.tryLock()) {
+                return false
             }
-            if (!lockSockets(blocking)) return false
             try {
                 if (!socketClosed) {
-                    peer.close()
+                    guestSocket.close()
                     synchronized(hostPeer) { hostPeer.close() }
+                    lifetime[1].close()
                     socketClosed = true
                 }
                 return true
             } finally {
                 commandLock.unlock()
-                endpointLock.unlock()
             }
-        }
-
-        private fun lockSockets(blocking: Boolean): Boolean {
-            if (blocking) {
-                endpointLock.lock()
-                commandLock.lock()
-                return true
-            }
-            if (!endpointLock.tryLock()) return false
-            if (!commandLock.tryLock()) {
-                endpointLock.unlock()
-                return false
-            }
-            return true
         }
 
         fun checkFailure() {
             failure?.let { throw IOException("Workspace storage failed", it) }
         }
     }
-
-    private fun readFrame(parcel: Parcel): ByteArray {
-        val position = parcel.dataPosition()
-        val size = parcel.readInt()
-        require(size in 1..MAX_FRAME && size <= parcel.dataAvail()) { "Invalid workspace frame length" }
-        parcel.setDataPosition(position)
-        return requireNotNull(parcel.createByteArray())
-    }
-
-    private const val DESCRIPTOR = "com.tamimarafat.porthole.private.WorkspaceStore"
-
-    // Keep in sync with broker_wire.rs.
-    private const val MAX_FRAME = 256 * 1024
 }

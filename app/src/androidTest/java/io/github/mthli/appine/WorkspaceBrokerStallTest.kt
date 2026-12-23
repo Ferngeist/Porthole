@@ -46,7 +46,7 @@ class WorkspaceBrokerStallTest {
         try {
             val bound = Fixture.bind(context)
             fixture = bound
-            val storage = WorkspaceNative.Broker(store.path, bound.remote, bound.uid)
+            val storage = WorkspaceNative.Broker(store.path, bound.remote)
             broker = storage
             val frame = byteArrayOf(0) // Nothing polls the host lane: no INIT, no guest kernel.
             val entered = CountDownLatch(1)
@@ -136,7 +136,6 @@ class WorkspaceBrokerStallTest {
         val died = CountDownLatch(1)
 
         @Volatile private var binding = true
-        var uid = -1
 
         init {
             try {
@@ -218,7 +217,7 @@ class WorkspaceBrokerStallTest {
                         data = Bundle().apply { putString("generation", generation) }
                     },
                 )
-                fixture.uid = identified.get(10, SECONDS)
+                identified.get(10, SECONDS)
                 return fixture
             }
         }
