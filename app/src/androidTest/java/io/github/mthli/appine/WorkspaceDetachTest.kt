@@ -2,6 +2,8 @@ package io.github.mthli.appine
 
 import android.Manifest
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
@@ -23,6 +25,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.MILLISECONDS
 
 class WorkspaceDetachTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -191,6 +195,79 @@ class WorkspaceDetachTest {
         assertNull(appWorkspaces.ownerOf(workspace))
     }
 
+    @Test
+    fun detachKillsAWorkerThatDoesNotAnswer() {
+        val command = startAndAwait(owned = true)
+        whileWorkerIsUnreachable(command) {
+            assertTrue(appWorkspaces.detach(workspace))
+            assertEquals(WorkspaceJobs.State.INTERRUPTED, state(command))
+            assertNull(jobs.liveWorkers[workspace])
+        }
+    }
+
+    @Test
+    fun stopKillsAWorkerThatDoesNotAnswerAndDetachWaitsForIt() {
+        val command = startAndAwait(owned = false)
+        whileWorkerIsUnreachable(command) {
+            owners.remove(workspace)
+            jobs.stopFromHost(command)
+            assertFalse(jobs.appCommands.awaitRevocation(workspace, 0))
+            // With the owner already gone, a retried Detach still has to wait for the pending stop.
+            assertTrue(appWorkspaces.detach(workspace))
+            assertEquals(WorkspaceJobs.State.INTERRUPTED, state(command))
+        }
+    }
+
+    @Test
+    fun detachLeavesTheUsersCommandRunningInAWorkerThatAnswers() {
+        val owned = startAndAwait(owned = true)
+        val own = startAndAwait(owned = false)
+        assertTrue(appWorkspaces.detach(workspace))
+        assertEquals(WorkspaceJobs.State.STOPPED, state(owned))
+        SystemClock.sleep(SETTLE_MS)
+        assertEquals(WorkspaceJobs.State.RUNNING, state(own))
+    }
+
+    private fun startAndAwait(owned: Boolean): String {
+        assertTrue(runBlocking { jobs.appCommands.activateForeground() })
+        val store = local.existing(workspace)
+        val argv = listOf("/bin/sh", "-c", "exec sleep 1000")
+        val start =
+            runBlocking {
+                if (owned) {
+                    jobs.appCommands.startFromApp(workspace, store, argv, "", keepRunning = false, caller = caller)
+                } else {
+                    jobs.startFromHost(workspace, store, argv, "")
+                }
+            }
+        assertEquals(WorkspaceJobs.StartCode.ACCEPTED, start.code)
+        val id = checkNotNull(start.jobId)
+        await("the command to run") { state(id) == WorkspaceJobs.State.RUNNING }
+        return id
+    }
+
+    /** Worker replies arrive on the main thread, so holding it makes a confirmed command's worker go silent. */
+    private fun whileWorkerIsUnreachable(
+        command: String,
+        block: () -> Unit,
+    ) {
+        val release = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post { release.await(TIMEOUT, MILLISECONDS) }
+        try {
+            await("the worker to be unreachable") { state(command) == WorkspaceJobs.State.UNREACHABLE }
+            block()
+        } finally {
+            release.countDown()
+        }
+    }
+
+    private fun state(id: String): WorkspaceJobs.State =
+        jobs
+            .list()
+            .single { it.jobId == id }
+            .status
+            .state
+
     private fun readExactly(
         stream: ParcelFileDescriptor,
         size: Int,
@@ -240,6 +317,7 @@ class WorkspaceDetachTest {
     private companion object {
         const val PORT = 17_892
         const val LISTENER_BIND_MS = 1_500L
+        const val SETTLE_MS = 1_500L
         const val TIMEOUT = 60_000L
     }
 }

@@ -140,12 +140,13 @@ internal class WorkspaceJobs private constructor(
         private val work = mutableListOf<() -> Boolean>()
         private val killing = mutableSetOf<Any>()
 
+        /** Repeats [kill] until it confirms that [target], a generation or a stopping job, has ended. */
         internal fun addKill(
-            generation: Any,
+            target: Any,
             kill: () -> Boolean,
         ) {
             synchronized(this@WorkspaceJobs) {
-                if (!killing.add(generation)) return
+                if (!killing.add(target)) return
                 pending++
                 if (started) revoker.execute { run(kill) } else work.add(kill)
             }
@@ -215,6 +216,9 @@ internal class WorkspaceJobs private constructor(
         /** The worker's memory in use at its last step, for the other workspaces' share of the pool. */
         @Volatile var memoryUsed = 0L
 
+        /** When the worker first missed a request it has not answered since; null while it answers. */
+        var silentSince: Long? = null
+
         private val memoryLimit: Long
             get() =
                 synchronized(this@WorkspaceJobs) {
@@ -266,6 +270,7 @@ internal class WorkspaceJobs private constructor(
                 if (worker.deathConfirmed) {
                     interrupt(worker)
                 } else {
+                    silentSince = silentSince ?: SystemClock.elapsedRealtime()
                     live.forEach { it.status = lostContact(false) }
                 }
             }
@@ -292,6 +297,7 @@ internal class WorkspaceJobs private constructor(
                 }
             val used = runCatching { reply.getLong("memoryUsed", memoryUsed) }.getOrDefault(memoryUsed)
             synchronized(this@WorkspaceJobs) {
+                silentSince = null
                 try {
                     ingest(job, reply)
                 } catch (_: Exception) {
@@ -426,6 +432,7 @@ internal class WorkspaceJobs private constructor(
         }
 
         /** Ends the generation only once worker teardown is complete; false asks revocation to retry. */
+        @Synchronized
         fun kill(): Boolean {
             fenced = true
             val machine = worker
@@ -516,6 +523,34 @@ internal class WorkspaceJobs private constructor(
             get() = jobs.values.filter { it.generation === this && !it.status.state.terminal }
     }
 
+    /** Follows each requested stop until its command has ended, even if the worker never answers. */
+    private inner class Stops {
+        fun requestLocked(job: Job) {
+            job.requestStop()
+            val generation = job.generation ?: return
+            val revocation = revocations.getOrPut(job.workspaceId) { Revocation(job.workspaceId) }
+            revocation.addKill(job) { ended(job, generation) }
+            revocation.start()
+        }
+
+        /**
+         * True once [job] has ended. A worker that answers ends it with a normal stop; one that stays
+         * silent is killed, which also ends the workspace's other commands.
+         */
+        private fun ended(
+            job: Job,
+            generation: Generation,
+        ): Boolean {
+            val silent =
+                synchronized(this@WorkspaceJobs) {
+                    if (job.status.state.terminal) return true
+                    val since = generation.silentSince
+                    generation.fenced || (since != null && SystemClock.elapsedRealtime() - since >= SILENCE_MS)
+                }
+            return silent && generation.kill()
+        }
+    }
+
     private inner class Admission {
         /** The first reason a start cannot be admitted, checked in the published order; null admits it. */
         fun refuseStart(
@@ -559,6 +594,7 @@ internal class WorkspaceJobs private constructor(
     }
 
     private val admission = Admission()
+    private val stops = Stops()
     private val keepRunning = KeepRunningStore(context)
 
     /** The isolated workers by workspace. */
@@ -1083,7 +1119,7 @@ internal class WorkspaceJobs private constructor(
                         }
                     }
                     job.keepId = null
-                    job.requestStop()
+                    stops.requestLocked(job)
                     job.status.state
                 } else {
                     val saved = keepRunning.get(id)?.takeIf { it.owner == owner } ?: return null
@@ -1137,7 +1173,7 @@ internal class WorkspaceJobs private constructor(
                     val owned =
                         jobs.values.filter { it.workspaceId == workspaceId && (owner == null || it.owner == owner) }
                     owned.forEach { it.keepId = null }
-                    owned.filter { !it.status.state.terminal }.forEach { it.requestStop() }
+                    owned.filter { !it.status.state.terminal }.forEach { stops.requestLocked(it) }
                     val targets =
                         if (destroy) {
                             listOfNotNull(generations[workspaceId])
@@ -1208,18 +1244,18 @@ internal class WorkspaceJobs private constructor(
                 cancelSavedLocked { it.id == keepId }
                 jobs.values.filter { it.keepId == keepId }.forEach {
                     it.keepId = null
-                    it.requestStop()
+                    stops.requestLocked(it)
                 }
             }
             job.keepId = null
-            job.requestStop()
+            stops.requestLocked(job)
             return
         }
         if (keepRunning.get(jobId) != null || jobs.values.any { it.keepId == jobId }) {
             cancelSavedLocked { it.id == jobId }
             jobs.values.filter { it.keepId == jobId }.forEach {
                 it.keepId = null
-                it.requestStop()
+                stops.requestLocked(it)
             }
             return
         }
@@ -1237,7 +1273,7 @@ internal class WorkspaceJobs private constructor(
         }
         jobs.values.filter { it.keepId in ids }.forEach {
             it.keepId = null
-            it.requestStop()
+            stops.requestLocked(it)
         }
     }
 
@@ -1349,6 +1385,9 @@ internal class WorkspaceJobs private constructor(
         private const val EXIT_LOOKUPS = 10
         private const val EXIT_LOOKUP_MS = 200L
         private const val KILL_RETRY_MS = 250L
+
+        /** Long enough to outlast a busy worker's missed requests, short enough for Detach to wait out. */
+        private const val SILENCE_MS = 8_000L
         private val VALID_STATES =
             setOf(
                 MachineProtocol.LIVE,
