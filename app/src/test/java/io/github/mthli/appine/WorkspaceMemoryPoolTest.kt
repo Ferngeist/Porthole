@@ -38,6 +38,13 @@ class WorkspaceMemoryPoolTest {
         assertEquals(812 * MIB, MemoryPool.fit(CEILING, 700 * MIB, -50 * MIB, 812 * MIB))
     }
 
+    @Test
+    fun onlyLargePhonesLeaveAndroidLessMemory() {
+        assertEquals(1_280 * MIB, MemoryPool.killLine(3_912 * MIB))
+        assertEquals(1_280 * MIB, MemoryPool.killLine(5_800 * MIB))
+        assertEquals(768 * MIB, MemoryPool.killLine(7_299 * MIB))
+    }
+
     private companion object {
         const val MIB = 1024L * 1024
         const val CEILING = 4_000 * MIB
