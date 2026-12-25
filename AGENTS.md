@@ -37,7 +37,7 @@ Run focused checks on the change and its callers, then the gate from the reposit
 ## Guardrails and handoff
 
 - **Public repository:** everything pushed is public at once. Keep local paths, private repository names, credentials and personal data out of code, docs, commits and Beads issues.
-- **Secrets:** signing keys, `local.properties`, APKs, Alpine seeds, workload data and scratch output stay out of Git.
+- **Secrets:** signing keys, `local.properties`, APKs, Debian seeds, workload data and scratch output stay out of Git.
 - **Git:** commit, push, rebase or force-push here or on the fork, and `bd dolt push`, only on explicit request. Commit messages follow `type(scope): imperative summary`.
 - **Shell:** `cp`, `mv` and `rm` may be aliased to prompt, and the alias wins over `-f`. Once the operation itself is authorized, call the binary directly (`command cp -f`), and restore tracked files with `git checkout -- <path>`.
 - **Handoff:** lead with the outcome; name the checks run and their results, what was not run, and the remaining risk. Durable follow-ups go in Beads.
