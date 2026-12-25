@@ -43,8 +43,7 @@ class WorkspaceDetailsTest {
                 }
                 val device = UiDevice.getInstance(instrumentation)
                 device.expectText("Unowned")
-                device.expectText("Network")
-                device.expectText("Advanced")
+                device.expectText("Internet access")
                 device.expectText("Run command")
                 device.expectText("Jobs")
                 assertFalse(device.hasObject(By.text("Detach")))
@@ -83,8 +82,7 @@ class WorkspaceDetailsTest {
                 val device = UiDevice.getInstance(instrumentation)
                 device.expectText("Owner")
                 device.expectText("Detach")
-                device.expectText("Network")
-                device.expectText("Advanced")
+                device.expectText("Internet access")
                 device.expectText("Jobs")
                 assertFalse(device.hasObject(By.text("Unowned")))
             }

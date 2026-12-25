@@ -673,13 +673,11 @@ class WorkspaceDeleteTest {
 
     private fun UiDevice.findText(text: String): UiObject2? {
         val selector = By.text(text)
-        // The DeleteCard title and button share text; wait for both before clicking the last (button).
-        val min = if (text == "Delete workspace") 2 else 1
 
         fun poll(ms: Long): UiObject2? {
             val deadline = SystemClock.elapsedRealtime() + ms
             while (SystemClock.elapsedRealtime() < deadline) {
-                runCatching { findObjects(selector).takeIf { it.size >= min }?.last() }
+                runCatching { findObjects(selector).lastOrNull() }
                     .getOrNull()
                     ?.let { return it }
                 SystemClock.sleep(50)

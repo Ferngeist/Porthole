@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -50,15 +51,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** A tab's title, large at rest and collapsing as its content scrolls. */
+/** A screen's title, large at rest and collapsing as its content scrolls. */
 @Composable
 internal fun PortholeTopBar(
     title: String,
     scrollBehavior: TopAppBarScrollBehavior,
+    subtitle: String? = null,
     onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     MediumFlexibleTopAppBar(
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        subtitle = subtitle?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         navigationIcon = {
             if (onBack != null) {
                 IconButton(onClick = onBack) {
@@ -66,6 +70,7 @@ internal fun PortholeTopBar(
                 }
             }
         },
+        actions = actions,
         scrollBehavior = scrollBehavior,
     )
 }

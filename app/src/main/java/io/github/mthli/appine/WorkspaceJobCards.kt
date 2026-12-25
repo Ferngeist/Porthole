@@ -46,10 +46,13 @@ import androidx.compose.ui.unit.dp
 
 private const val PREVIEW_LINES = 3
 
-/** Keeps an endless line within the width Compose can lay out; the expanded card shows all of it. */
-private const val PREVIEW_LINE_CHARS = 500
+/** Keeps an endless line within the width Compose can lay out; Copy still takes all of it. */
+private const val MAX_LINE_CHARS = 2000
 
-/** A run or saved command. Running ones preview their last lines; a tap shows all retained output. */
+/**
+ * A run or saved command. Running ones preview their last lines; a tap shows more of their output.
+ * A [standalone] card sits outside the job lists: it starts open and always names its state.
+ */
 @Composable
 internal fun JobCard(
     row: WorkspaceJobs.Row,
@@ -59,8 +62,9 @@ internal fun JobCard(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
     color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    standalone: Boolean = false,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(standalone) }
     val output = remember(row.output) { row.output.trimEnd() }
     val showOutput = output.isNotEmpty() && (expanded || !row.status.state.terminal)
     val toggle =
@@ -69,13 +73,19 @@ internal fun JobCard(
         } else {
             Modifier.clickable(onClickLabel = if (expanded) "Hide output" else "Show output") { expanded = !expanded }
         }
+    val resize =
+        if (standalone) {
+            Modifier
+        } else {
+            Modifier.animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec())
+        }
     Surface(
         modifier = modifier.fillMaxWidth().testTag("job-${row.jobId}"),
         shape = shape,
         color = color,
     ) {
         Column(
-            modifier = toggle.animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()).padding(16.dp),
+            modifier = toggle.then(resize).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             JobHeading(row, expanded, expandable = output.isNotEmpty())
@@ -86,21 +96,23 @@ internal fun JobCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                JobStatus(row, timing)
+                JobStatus(row, timing, standalone)
                 JobActions(row, copyable = showOutput, onCopy = onCopy, onStop = onStop)
             }
         }
     }
 }
 
-/** The "Finished" heading already says a run succeeded, so only its timing shows; screen readers hear both. */
+/** Under a "Finished" heading a success shows only its timing; screen readers hear both. */
 @Composable
 private fun JobStatus(
     row: WorkspaceJobs.Row,
     timing: String,
+    standalone: Boolean,
 ) {
     val state = jobStateLabel(row)
-    if (row.status.exitCode == 0 && !row.keepRunning && timing.isNotEmpty()) {
+    val succeeded = row.status.exitCode == 0 && !row.keepRunning
+    if (succeeded && !standalone && timing.isNotEmpty()) {
         JobDetail(timing, Modifier.semantics { contentDescription = "$state, $timing" })
         return
     }
@@ -162,28 +174,24 @@ private fun JobDetail(
     )
 }
 
-/** Output in a well of its own; a preview scrolls sideways so long lines never push the newest out of view. */
+/** Output as the command laid it out: lines never wrap, the well scrolls sideways instead. */
 @Composable
 private fun JobOutput(
     output: String,
     expanded: Boolean,
 ) {
-    val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+    val lines = output.lines().takeLast(if (expanded) Int.MAX_VALUE else PREVIEW_LINES)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
-        if (expanded) {
-            Text(output, modifier = Modifier.padding(12.dp), style = style)
-        } else {
-            Text(
-                output.lines().takeLast(PREVIEW_LINES).joinToString("\n") { it.take(PREVIEW_LINE_CHARS) },
-                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
-                style = style,
-                softWrap = false,
-            )
-        }
+        Text(
+            lines.joinToString("\n") { it.take(MAX_LINE_CHARS) },
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            softWrap = false,
+        )
     }
 }
 

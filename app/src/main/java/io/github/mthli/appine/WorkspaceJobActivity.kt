@@ -123,7 +123,7 @@ internal fun WorkspaceJobsScreen(
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection).testTag("jobs-screen"),
-        topBar = { PortholeTopBar("Jobs", scroll, onBack) },
+        topBar = { PortholeTopBar("Jobs", scroll, onBack = onBack) },
         bottomBar = bottomBar,
     ) { padding ->
         JobsContent(
@@ -261,7 +261,7 @@ private fun LazyListScope.activeJobs(
     }
 }
 
-private fun copyOutput(
+internal fun copyOutput(
     context: Context,
     output: String,
 ) {
@@ -316,9 +316,9 @@ private fun JobNotificationCard(
 ) {
     val explanation =
         if (canNotify) {
-            "Allow Porthole's Workspace jobs notifications in Android settings to run this command."
+            "Commands need them to start. In notification settings, turn on Workspace jobs."
         } else {
-            "Allow Porthole to show Workspace jobs notifications so commands can run in the background."
+            "Commands need them to start."
         }
     val primaryLabel = if (canNotify) "Notification settings" else "Allow notifications"
     val onPrimary = if (canNotify) onOpenSettings else onRequestPermission
@@ -338,7 +338,7 @@ private fun JobNotificationCard(
             ) {
                 Icon(Icons.Filled.Warning, contentDescription = null)
                 Text(
-                    "Notifications required",
+                    "Turn on notifications",
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
@@ -385,11 +385,11 @@ internal fun JobForegroundGuidance(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Icon(Icons.Filled.Warning, contentDescription = null)
-                Text("Foreground service required", style = MaterialTheme.typography.titleMedium)
+                Text("Commands can't start", style = MaterialTheme.typography.titleMedium)
             }
             Text(
-                "Android blocked Porthole from starting its workspace job service. Allow Porthole to run in " +
-                    "the background in app settings, then retry.",
+                "Porthole couldn't start its background service. In app settings, allow it to run in the " +
+                    "background, then retry.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Button(onClick = onRetry, modifier = Modifier.testTag("jobs-foreground-retry")) {

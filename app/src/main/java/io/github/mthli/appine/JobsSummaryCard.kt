@@ -2,7 +2,6 @@
 
 package io.github.mthli.appine
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -120,31 +119,6 @@ private fun WorkspaceBreakdown(workspaces: List<WorkspaceUsage>) {
                 Text(workspace.workspaceId, style = MaterialTheme.typography.bodyMediumEmphasized)
                 Text(workspace.statusText(), style = MaterialTheme.typography.bodyMedium)
             }
-        }
-    }
-}
-
-/** One workspace's activity on its own screen; shown only while there is some. */
-@Composable
-internal fun WorkspaceUsageCard(
-    usage: WorkspaceUsage,
-    onOpenJobs: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("workspace-usage"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.primaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.clickable(onClickLabel = "View jobs", onClick = onOpenJobs).padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                usage.statusText(),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Chevron()
         }
     }
 }

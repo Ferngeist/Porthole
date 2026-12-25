@@ -31,8 +31,12 @@ internal data class WorkspaceUi(
     /** Whether the workspace may reach the internet through Porthole. */
     val network: Boolean = false,
     val runMessage: String? = null,
+    /** The outcome of the last owner or internet change, shown beside those settings. */
+    val settingsMessage: String? = null,
     /** A start refusal that needs an explicit user action before the same command retries once. */
     val blockedRun: WorkspaceJobs.StartCode? = null,
+    /** The last command started from this screen, shown there until the workspace is closed. */
+    val runId: String? = null,
     val deleting: Boolean = false,
     val deleteError: String? = null,
 )
@@ -78,7 +82,7 @@ internal class PortholeViewModel(
                     val deleting = restored?.third == true
                     _state.update { state ->
                         val current = state.workspace
-                        if (current?.name == name && current.owner == null && current.runMessage == null) {
+                        if (current?.name == name && current.owner == null && current.settingsMessage == null) {
                             state.copy(
                                 workspace =
                                     current.copy(
@@ -206,16 +210,18 @@ internal class PortholeViewModel(
             _state.update {
                 it.updateWorkspace(name) { workspace ->
                     if (saved) {
-                        workspace.copy(network = on, runMessage = null)
+                        workspace.copy(network = on, settingsMessage = null)
                     } else {
-                        workspace.copy(runMessage = "Porthole couldn't save the network setting. Retry.")
+                        workspace.copy(
+                            settingsMessage = "Porthole couldn't save this change. Tap Internet access again.",
+                        )
                     }
                 }
             }
         }
     }
 
-    /** Starts a one-shot diagnostic as the user; output and stop live on the Jobs screen. */
+    /** Starts a one-shot diagnostic as the user; its job card then shows on the same screen. */
     fun runCommand() {
         val current = _state.value.workspace ?: return
         if (current.blockedRun != null || current.command.isBlank()) return
@@ -261,6 +267,7 @@ internal class PortholeViewModel(
                                     code?.let(::startMessage) ?: store.exceptionOrNull()?.let(::message)
                                 },
                             blockedRun = blocked,
+                            runId = start?.jobId ?: workspace.runId,
                         )
                     }
                 }
@@ -285,7 +292,7 @@ internal class PortholeViewModel(
                     _state.update { state ->
                         if (!detached) {
                             state.updateWorkspace(name) {
-                                it.copy(runMessage = "Porthole couldn't detach this app. Retry.")
+                                it.copy(settingsMessage = "Porthole couldn't finish detaching. Tap Detach again.")
                             }
                         } else {
                             state
@@ -294,14 +301,14 @@ internal class PortholeViewModel(
                                     it.copy(
                                         owner = null,
                                         network = false,
-                                        runMessage = "Detached. This workspace is now yours.",
+                                        settingsMessage = "Detached. This workspace is now yours.",
                                     )
                                 }
                         }
                     }
                 }.onFailure { error ->
                     _state.update {
-                        it.updateWorkspace(name) { workspace -> workspace.copy(runMessage = message(error)) }
+                        it.updateWorkspace(name) { workspace -> workspace.copy(settingsMessage = message(error)) }
                     }
                 }
         }
@@ -314,7 +321,14 @@ internal class PortholeViewModel(
         val name = current.name
         _state.update {
             it.updateWorkspace(name) { workspace ->
-                workspace.copy(deleting = true, deleteError = null, owner = null, blockedRun = null, runMessage = null)
+                workspace.copy(
+                    deleting = true,
+                    deleteError = null,
+                    owner = null,
+                    blockedRun = null,
+                    runMessage = null,
+                    settingsMessage = null,
+                )
             }
         }
         viewModelScope.launch {
@@ -358,8 +372,7 @@ internal class PortholeViewModel(
                     deleting = false,
                     deleteError =
                         if (revoked) {
-                            "Access is revoked, but Porthole couldn't delete this workspace. " +
-                                "Retry to remove its files."
+                            "Access is revoked, but some files may still be here. Retry to delete them."
                         } else {
                             DELETE_FAILED
                         },
@@ -404,7 +417,7 @@ internal class PortholeViewModel(
         const val KEY_COMMAND = "command:"
         const val DELETE_INCOMPLETE =
             "Porthole didn't finish deleting this workspace. Retry to remove its files."
-        const val DELETE_FAILED = "Porthole couldn't delete this workspace. Retry to remove it."
+        const val DELETE_FAILED = "Porthole couldn't confirm that anything was deleted. Retry to delete it."
     }
 }
 
@@ -418,9 +431,10 @@ internal fun actionableStart(code: WorkspaceJobs.StartCode): Boolean =
         else -> false
     }
 
-internal fun startMessage(code: WorkspaceJobs.StartCode): String =
+/** Why a command did not start; null once it has, since its job card says so. */
+internal fun startMessage(code: WorkspaceJobs.StartCode): String? =
     when (code) {
-        WorkspaceJobs.StartCode.ACCEPTED -> "Started. Tap Jobs to follow its output."
+        WorkspaceJobs.StartCode.ACCEPTED -> null
         WorkspaceJobs.StartCode.ACTIVATION_REQUIRED ->
             "Android blocked Porthole's foreground job service. Allow background running or open app settings, then retry."
         WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE ->
@@ -429,8 +443,8 @@ internal fun startMessage(code: WorkspaceJobs.StartCode): String =
         WorkspaceJobs.StartCode.BATTERY_EXEMPTION_REQUIRED ->
             "Keep running needs Porthole to run in the background. Allow background running, then retry."
         WorkspaceJobs.StartCode.INVALID_ARGUMENT -> "The command is too long or contains a NUL character."
-        WorkspaceJobs.StartCode.BUSY -> "Too many jobs are running. Stop one and retry."
-        WorkspaceJobs.StartCode.FAILED -> "Porthole couldn't record the job. Retry."
+        WorkspaceJobs.StartCode.BUSY -> "Too many commands are running. Stop one, then run this again."
+        WorkspaceJobs.StartCode.FAILED -> "Porthole couldn't save this command, so it didn't start. Run it again."
         WorkspaceJobs.StartCode.STALE -> "The command was stopped."
         WorkspaceJobs.StartCode.NOT_GRANTED -> "This app no longer owns the workspace."
     }
