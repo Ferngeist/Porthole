@@ -27,20 +27,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,11 +51,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +63,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val REFRESH_INTERVAL_MS = 500L
+private val CARD_GAP = 12.dp
 
 class WorkspaceJobActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,9 +117,10 @@ internal fun WorkspaceJobsScreen(
         }
     }
 
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
-        modifier = Modifier.fillMaxSize().testTag("jobs-screen"),
-        topBar = { JobsTopBar(onBack) },
+        modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection).testTag("jobs-screen"),
+        topBar = { PortholeTopBar("Jobs", scroll, onBack) },
         bottomBar = bottomBar,
     ) { padding ->
         JobsContent(
@@ -171,29 +172,39 @@ private fun JobsContent(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        // Finished rows sit closer together than cards do, so each item brings its own gap.
         LazyColumn(
             modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
-            contentPadding = PaddingValues(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(16.dp),
         ) {
             if (!notify) {
                 item("notifications") {
-                    JobNotificationGuidance(onPermissionGrant = onNotificationGrant)
+                    Box(Modifier.padding(bottom = CARD_GAP)) {
+                        JobNotificationGuidance(onPermissionGrant = onNotificationGrant)
+                    }
                 }
             }
             if (notify && hasSaved && !serviceActive) {
                 item("foreground") {
-                    JobForegroundGuidance(
-                        onRetry = onStartService,
-                        onOpenAppSettings = onOpenAppSettings,
-                    )
+                    Box(Modifier.padding(bottom = CARD_GAP)) {
+                        JobForegroundGuidance(
+                            onRetry = onStartService,
+                            onOpenAppSettings = onOpenAppSettings,
+                        )
+                    }
                 }
             }
-            item("summary") { JobsSummaryCard(usage, hasHistory = finished.isNotEmpty()) }
-            jobCards(active, now, onStop)
+            item("summary") {
+                Box(Modifier.padding(bottom = CARD_GAP)) {
+                    JobsSummaryCard(usage, hasHistory = finished.isNotEmpty())
+                }
+            }
+            activeJobs(active, now, onStop)
             if (!exempt) {
                 item("background") {
-                    BackgroundRestrictedCard(onAllow = onAllowBackground, onOpenAppSettings = onOpenAppSettings)
+                    Box(Modifier.padding(bottom = CARD_GAP)) {
+                        BackgroundRestrictedCard(onAllow = onAllowBackground, onOpenAppSettings = onOpenAppSettings)
+                    }
                 }
             }
             finishedJobs(finished, now, onStop)
@@ -210,47 +221,37 @@ private fun LazyListScope.finishedJobs(
     item("history") {
         Text(
             "Finished",
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier.padding(vertical = 12.dp).semantics { heading() },
             style = MaterialTheme.typography.titleLargeEmphasized,
         )
     }
-    jobCards(rows, now, onStop)
+    itemsIndexed(rows, key = { _, row -> row.jobId }) { index, row ->
+        JobCard(
+            row,
+            jobTiming(row, now),
+            onStop = { onStop(row.keepId ?: row.jobId) },
+            modifier = Modifier.padding(bottom = ListItemDefaults.SegmentedGap),
+            shape = ListItemDefaults.segmentedShapes(index, rows.size).shape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        )
+    }
 }
 
-private fun LazyListScope.jobCards(
+private fun LazyListScope.activeJobs(
     rows: List<WorkspaceJobs.Row>,
     now: Long,
     onStop: (String) -> Unit,
 ) {
     items(rows, key = { it.jobId }) { row ->
-        JobCard(row, jobTiming(row, now), onStop = { onStop(row.keepId ?: row.jobId) })
+        JobCard(
+            row,
+            jobTiming(row, now),
+            onStop = { onStop(row.keepId ?: row.jobId) },
+            modifier = Modifier.padding(bottom = CARD_GAP),
+        )
     }
 }
 
-@Composable
-private fun JobsTopBar(onBack: (() -> Unit)?) {
-    TopAppBar(
-        title = {
-            Text(
-                "Jobs",
-                style = MaterialTheme.typography.titleLargeEmphasized,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        navigationIcon = {
-            if (onBack != null) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-            }
-        },
-        colors =
-            TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-            ),
-    )
-}
 
 @Composable
 internal fun JobNotificationGuidance(onPermissionGrant: () -> Unit) {

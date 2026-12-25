@@ -29,6 +29,14 @@ class WorkspaceUsageTest {
     }
 
     @Test
+    fun theMemoryMeterStaysInRangeWhenThePoolIsUnknownOrOverrun() {
+        val busy = listOf(workspace("web", running = 1, memoryMib = 300))
+        assertEquals(0f, JobsUsage(busy).memoryShare(), 0f)
+        assertEquals(0.5f, JobsUsage(busy, memoryPool = 600L * 1024 * 1024).memoryShare(), 0f)
+        assertEquals(1f, JobsUsage(busy, memoryPool = 200L * 1024 * 1024).memoryShare(), 0f)
+    }
+
+    @Test
     fun commandsAreShownWithoutTheirWrappers() {
         assertEquals("npm run dev", commandText(listOf("/bin/sh", "-c", "npm run dev")))
         assertEquals("node server.js", commandText(listOf("node", "server.js")))

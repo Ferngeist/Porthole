@@ -45,6 +45,9 @@ internal data class JobsUsage(
 
     fun memoryOfPool(): String = "${memoryUsed() / MIB} of ${memoryText(memoryPool)}"
 
+    /** The part of the pool in use, or 0 while either side is unknown. */
+    fun memoryShare(): Float = if (memoryPool > 0) (memoryUsed().toFloat() / memoryPool).coerceIn(0f, 1f) else 0f
+
     fun headline(): String {
         val running = running()
         val waiting = workspaces.sumOf { it.waiting }

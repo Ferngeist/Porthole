@@ -19,22 +19,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -44,79 +50,103 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+/** A tab's title, large at rest and collapsing as its content scrolls. */
+@Composable
+internal fun PortholeTopBar(
+    title: String,
+    scrollBehavior: TopAppBarScrollBehavior,
+    onBack: (() -> Unit)? = null,
+) {
+    MediumFlexibleTopAppBar(
+        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        navigationIcon = {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            }
+        },
+        scrollBehavior = scrollBehavior,
+    )
+}
+
+/** A list row; [activity] says what is going on now and makes the row stand out while there is any. */
 @Composable
 internal fun EntryRow(
     badge: String,
-    badgeContainer: Color,
-    badgeContent: Color,
     title: String,
     onClick: () -> Unit,
+    shape: Shape,
+    activity: String? = null,
     supporting: String? = null,
     enabled: Boolean = true,
     badgeIcon: ImageBitmap? = null,
     trailing: @Composable () -> Unit = { Chevron() },
 ) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .semantics(mergeDescendants = true) {}
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    val active = activity != null
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = if (active) colors.secondaryContainer else colors.surfaceContainerLow,
+        contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
     ) {
-        InitialBadge(
-            text = badge,
-            container = badgeContainer,
-            content = badgeContent,
-            icon = badgeIcon,
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier =
+                Modifier
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    .semantics(mergeDescendants = true) {}
+                    .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (supporting != null) {
-                Text(
-                    supporting,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            InitialBadge(text = badge, active = active, icon = badgeIcon)
+            EntryText(title, activity, supporting, Modifier.weight(1f))
+            trailing()
         }
-        trailing()
+    }
+}
+
+@Composable
+private fun EntryText(
+    title: String,
+    activity: String?,
+    supporting: String?,
+    modifier: Modifier = Modifier,
+) {
+    val type = MaterialTheme.typography
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            title,
+            style = if (activity != null) type.titleMediumEmphasized else type.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (activity != null) Text(activity, style = type.bodyMediumEmphasized)
+        if (supporting != null) {
+            Text(supporting, style = type.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
 @Composable
 internal fun Chevron() {
-    Icon(
-        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
 }
 
+/** The badge changes shape as well as color while active, so the state does not rest on color alone. */
 @Composable
 private fun InitialBadge(
     text: String,
-    container: Color,
-    content: Color,
+    active: Boolean,
     icon: ImageBitmap? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier.size(40.dp).clearAndSetSemantics {},
-        shape = CircleShape,
-        color = container,
-        contentColor = content,
+        modifier = Modifier.size(48.dp).clearAndSetSemantics {},
+        shape = if (active) MaterialShapes.Cookie9Sided.toShape() else CircleShape,
+        color = if (active) colors.primary else colors.surfaceContainerHighest,
+        contentColor = if (active) colors.onPrimary else colors.onSurfaceVariant,
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (icon != null) {
@@ -225,8 +255,8 @@ internal fun ScreenColumn(
                     .widthIn(max = 640.dp)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+                    .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             content = content,
         )
     }

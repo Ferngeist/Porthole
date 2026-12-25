@@ -3,7 +3,9 @@
 package io.github.mthli.appine
 
 import android.text.format.DateUtils
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -13,10 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,90 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private const val PREVIEW_LINES = 3
-private const val NEARLY_FULL = 0.85f
 
-/** What is running and how much of the memory workspaces share it holds. */
-@Composable
-internal fun JobsSummaryCard(
-    usage: JobsUsage,
-    hasHistory: Boolean,
-) {
-    if (usage.workspaces.isEmpty()) {
-        EmptyCard(
-            title = usage.headline(),
-            message = "Commands run by you or a connected app appear here.".takeUnless { hasHistory },
-        )
-        return
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("jobs-summary"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.primaryContainer,
-    ) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                usage.headline(),
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.titleLargeEmphasized,
-            )
-            if (usage.memoryUsed() > 0 && usage.memoryPool > 0) MemoryMeter(usage)
-            if (usage.workspaces.size > 1) {
-                usage.workspaces.forEach { workspace ->
-                    Text(
-                        "${workspace.workspaceId} · ${workspace.statusText()}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MemoryMeter(usage: JobsUsage) {
-    val share = (usage.memoryUsed().toFloat() / usage.memoryPool).coerceAtMost(1f)
-    val nearlyFull = share >= NEARLY_FULL
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        LinearProgressIndicator(
-            progress = { share },
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Workspace memory" },
-            color = if (nearlyFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surface,
-        )
-        Text(usage.memoryOfPool(), style = MaterialTheme.typography.bodyMedium)
-        if (nearlyFull) {
-            Text(
-                "Memory nearly full. Commands may be killed.",
-                style = MaterialTheme.typography.bodyMediumEmphasized,
-            )
-        }
-    }
-}
-
-/** One workspace's activity on its own screen; shown only while there is some. */
-@Composable
-internal fun WorkspaceUsageCard(
-    usage: WorkspaceUsage,
-    onOpenJobs: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("workspace-usage"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.primaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.clickable(onClickLabel = "View jobs", onClick = onOpenJobs).padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                usage.statusText(),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Chevron()
-        }
-    }
-}
+/** Keeps an endless line within the width Compose can lay out; the expanded card shows all of it. */
+private const val PREVIEW_LINE_CHARS = 500
 
 /** A run or saved command. Running ones preview their last lines; a tap shows all retained output. */
 @Composable
@@ -131,6 +53,9 @@ internal fun JobCard(
     row: WorkspaceJobs.Row,
     timing: String,
     onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = MaterialTheme.shapes.large,
+    color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val output = remember(row.output) { row.output.trimEnd() }
@@ -141,16 +66,25 @@ internal fun JobCard(
             Modifier.clickable(onClickLabel = if (expanded) "Hide output" else "Show output") { expanded = !expanded }
         }
     Surface(
-        modifier = Modifier.fillMaxWidth().testTag("job-${row.jobId}"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth().testTag("job-${row.jobId}"),
+        shape = shape,
+        color = color,
     ) {
-        Column(modifier = toggle.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = toggle.animateContentSize(MaterialTheme.motionScheme.fastSpatialSpec()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             JobHeading(row, expanded, expandable = output.isNotEmpty())
-            JobStatus(row, timing)
             row.status.reason?.let { JobDetail(it) }
             JobOutput(output, expanded, preview = !row.status.state.terminal)
-            JobStopButton(row, onStop)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                JobStatus(row, timing)
+                JobStopButton(row, onStop)
+            }
         }
     }
 }
@@ -224,6 +158,7 @@ private fun JobDetail(
     )
 }
 
+/** Output in a well of its own; a preview scrolls sideways so long lines never push the newest out of view. */
 @Composable
 private fun JobOutput(
     output: String,
@@ -231,12 +166,23 @@ private fun JobOutput(
     preview: Boolean,
 ) {
     if (output.isEmpty() || (!expanded && !preview)) return
-    Text(
-        if (expanded) output else output.lines().takeLast(PREVIEW_LINES).joinToString("\n"),
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        maxLines = if (expanded) Int.MAX_VALUE else PREVIEW_LINES,
-        overflow = TextOverflow.Ellipsis,
-    )
+    val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ) {
+        if (expanded) {
+            Text(output, modifier = Modifier.padding(12.dp), style = style)
+        } else {
+            Text(
+                output.lines().takeLast(PREVIEW_LINES).joinToString("\n") { it.take(PREVIEW_LINE_CHARS) },
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
+                style = style,
+                softWrap = false,
+            )
+        }
+    }
 }
 
 @Composable
@@ -249,6 +195,7 @@ private fun JobStopButton(
     val label = if (state.terminal) "Stop restarting" else "Stop"
     FilledTonalButton(
         onClick = onStop,
+        shapes = ButtonDefaults.shapes(),
         modifier =
             Modifier
                 .testTag("job-${row.jobId}-stop")

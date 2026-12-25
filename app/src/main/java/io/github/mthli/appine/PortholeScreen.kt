@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,17 +25,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,8 +42,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -213,28 +212,13 @@ private fun WorkspacesRoute(
     onRefreshNames: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "Porthole",
-                        style = MaterialTheme.typography.titleLargeEmphasized,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                colors =
-                    TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-            )
-        },
+        modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection),
+        topBar = { PortholeTopBar("Workspaces", scroll) },
         bottomBar = bottomBar,
     ) { padding ->
         ScreenColumn(padding) {
-            Text("Workspaces", style = MaterialTheme.typography.headlineMediumEmphasized)
             state.openError?.let { message ->
                 ErrorPanel(title = "Couldn't open workspace", message = message)
             }
@@ -269,28 +253,17 @@ private fun WorkspaceList(
                             "the workspace appears here.",
                 )
             else ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Column {
-                        state.names.forEachIndexed { index, name ->
-                            WorkspaceRow(
-                                name = name,
-                                owner = state.owners[name],
-                                usage = usage.workspaces.find { it.workspaceId == name },
-                                opening = state.openingName == name,
-                                enabled = state.openingName == null,
-                                onClick = { onOpenWorkspace(name) },
-                            )
-                            if (index != state.names.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 76.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                )
-                            }
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    state.names.forEachIndexed { index, name ->
+                        WorkspaceRow(
+                            name = name,
+                            owner = state.owners[name],
+                            usage = usage.workspaces.find { it.workspaceId == name },
+                            opening = state.openingName == name,
+                            enabled = state.openingName == null,
+                            shape = ListItemDefaults.segmentedShapes(index, state.names.size).shape,
+                            onClick = { onOpenWorkspace(name) },
+                        )
                     }
                 }
         }
@@ -304,6 +277,7 @@ private fun WorkspaceRow(
     usage: WorkspaceUsage?,
     opening: Boolean,
     enabled: Boolean,
+    shape: Shape,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -321,13 +295,10 @@ private fun WorkspaceRow(
     EntryRow(
         badge = name.take(1).uppercase(),
         badgeIcon = badgeIcon,
-        badgeContainer = MaterialTheme.colorScheme.primaryContainer,
-        badgeContent = MaterialTheme.colorScheme.onPrimaryContainer,
         title = name,
-        supporting =
-            listOfNotNull(usage?.statusText(), owner?.let { "Owned by ${it.label}" })
-                .joinToString(" · ")
-                .ifEmpty { null },
+        activity = usage?.statusText()?.ifEmpty { null },
+        supporting = owner?.let { "Owned by ${it.label}" },
+        shape = shape,
         enabled = enabled,
         onClick = onClick,
         trailing = {
