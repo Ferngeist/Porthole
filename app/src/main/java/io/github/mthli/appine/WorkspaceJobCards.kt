@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -22,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,12 +55,14 @@ internal fun JobCard(
     row: WorkspaceJobs.Row,
     timing: String,
     onStop: () -> Unit,
+    onCopy: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
     color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val output = remember(row.output) { row.output.trimEnd() }
+    val showOutput = output.isNotEmpty() && (expanded || !row.status.state.terminal)
     val toggle =
         if (output.isEmpty()) {
             Modifier
@@ -76,14 +80,14 @@ internal fun JobCard(
         ) {
             JobHeading(row, expanded, expandable = output.isNotEmpty())
             row.status.reason?.let { JobDetail(it) }
-            JobOutput(output, expanded, preview = !row.status.state.terminal)
+            if (showOutput) JobOutput(output, expanded)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 JobStatus(row, timing)
-                JobStopButton(row, onStop)
+                JobActions(row, copyable = showOutput, onCopy = onCopy, onStop = onStop)
             }
         }
     }
@@ -163,9 +167,7 @@ private fun JobDetail(
 private fun JobOutput(
     output: String,
     expanded: Boolean,
-    preview: Boolean,
 ) {
-    if (output.isEmpty() || (!expanded && !preview)) return
     val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -182,6 +184,31 @@ private fun JobOutput(
                 softWrap = false,
             )
         }
+    }
+}
+
+/** Copy goes wherever output shows; Stop only where there is something to stop. */
+@Composable
+private fun JobActions(
+    row: WorkspaceJobs.Row,
+    copyable: Boolean,
+    onCopy: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (copyable) {
+            TextButton(
+                onClick = onCopy,
+                shapes = ButtonDefaults.shapes(),
+                modifier =
+                    Modifier
+                        .testTag("job-${row.jobId}-copy")
+                        .semantics { contentDescription = "Copy output of ${commandText(row.command)}" },
+            ) {
+                Text("Copy")
+            }
+        }
+        JobStopButton(row, onStop)
     }
 }
 

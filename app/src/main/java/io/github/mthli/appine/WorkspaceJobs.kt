@@ -1065,6 +1065,16 @@ internal class WorkspaceJobs private constructor(
         return pending + history
     }
 
+    /** Everything still held of a job's output; rows carry only the last [SHOWN_TAIL] bytes of it. */
+    @Synchronized
+    fun retainedOutput(jobId: String): String =
+        jobs[jobId]
+            ?.output
+            ?.read(0, HOST_TAIL)
+            ?.bytes
+            ?.toString(Charsets.UTF_8)
+            .orEmpty()
+
     /** App-owner access to commands and workspace revocation. */
     inner class AppCommands {
         /**

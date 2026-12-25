@@ -4,12 +4,15 @@ package io.github.mthli.appine
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -135,6 +138,7 @@ internal fun WorkspaceJobsScreen(
                 jobs.stopFromHost(jobId)
                 rows = jobs.list()
             },
+            onCopy = { jobId -> copyOutput(context, jobs.retainedOutput(jobId)) },
             onNotificationGrant = {
                 notify = WorkspaceJobService.notificationsEnabled(context)
                 rows = jobs.list()
@@ -161,6 +165,7 @@ private fun JobsContent(
     usage: JobsUsage,
     now: Long,
     onStop: (String) -> Unit,
+    onCopy: (String) -> Unit,
     onNotificationGrant: () -> Unit,
     onAllowBackground: () -> Unit,
     onStartService: () -> Unit,
@@ -199,7 +204,7 @@ private fun JobsContent(
                     JobsSummaryCard(usage, hasHistory = finished.isNotEmpty())
                 }
             }
-            activeJobs(active, now, onStop)
+            activeJobs(active, now, onStop, onCopy)
             if (!exempt) {
                 item("background") {
                     Box(Modifier.padding(bottom = CARD_GAP)) {
@@ -207,7 +212,7 @@ private fun JobsContent(
                     }
                 }
             }
-            finishedJobs(finished, now, onStop)
+            finishedJobs(finished, now, onStop, onCopy)
         }
     }
 }
@@ -216,6 +221,7 @@ private fun LazyListScope.finishedJobs(
     rows: List<WorkspaceJobs.Row>,
     now: Long,
     onStop: (String) -> Unit,
+    onCopy: (String) -> Unit,
 ) {
     if (rows.isEmpty()) return
     item("history") {
@@ -230,6 +236,7 @@ private fun LazyListScope.finishedJobs(
             row,
             jobTiming(row, now),
             onStop = { onStop(row.keepId ?: row.jobId) },
+            onCopy = { onCopy(row.jobId) },
             modifier = Modifier.padding(bottom = ListItemDefaults.SegmentedGap),
             shape = ListItemDefaults.segmentedShapes(index, rows.size).shape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -241,17 +248,31 @@ private fun LazyListScope.activeJobs(
     rows: List<WorkspaceJobs.Row>,
     now: Long,
     onStop: (String) -> Unit,
+    onCopy: (String) -> Unit,
 ) {
     items(rows, key = { it.jobId }) { row ->
         JobCard(
             row,
             jobTiming(row, now),
             onStop = { onStop(row.keepId ?: row.jobId) },
+            onCopy = { onCopy(row.jobId) },
             modifier = Modifier.padding(bottom = CARD_GAP),
         )
     }
 }
 
+private fun copyOutput(
+    context: Context,
+    output: String,
+) {
+    context
+        .getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText("Job output", output))
+    // Android 13 and later confirm a copy themselves.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+    }
+}
 
 @Composable
 internal fun JobNotificationGuidance(onPermissionGrant: () -> Unit) {
