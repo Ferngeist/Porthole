@@ -16,7 +16,7 @@ class WorkspaceUsageTest {
     @Test
     fun aConnectionThatHoldsMemoryAfterTheLastCommandIsNamed() {
         val held = workspace("web", connected = true, memoryMib = 300)
-        assertEquals("Kept open by a connected app", JobsUsage(listOf(held)).headline())
+        assertEquals("App connected", JobsUsage(listOf(held)).headline())
         assertEquals("App connected · 300 MB", held.statusText())
     }
 

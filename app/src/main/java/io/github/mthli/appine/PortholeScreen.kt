@@ -234,10 +234,7 @@ private fun WorkspacesRoute(
         bottomBar = bottomBar,
     ) { padding ->
         ScreenColumn(padding) {
-            ScreenHeading(
-                title = "Workspaces",
-                subtitle = "Workspaces requested by client apps.",
-            )
+            Text("Workspaces", style = MaterialTheme.typography.headlineMediumEmphasized)
             state.openError?.let { message ->
                 ErrorPanel(title = "Couldn't open workspace", message = message)
             }

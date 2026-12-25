@@ -183,15 +183,22 @@ private fun NetworkCard(
             Text("Network", style = MaterialTheme.typography.titleMedium)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Internet access", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Turning this off ends open connections.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Switch(
                     checked = workspace.network,
                     onCheckedChange = onNetworkChange,
                     enabled = enabled,
                     modifier = Modifier.testTag("network"),
                 )
-                Text("Let commands reach the internet. Turning it off ends open connections")
             }
         }
     }
@@ -217,8 +224,7 @@ private fun AdvancedCard(
             Text("Advanced", style = MaterialTheme.typography.titleMedium)
             Text("Run command", style = MaterialTheme.typography.titleSmall)
             Text(
-                "Runs once as you and never restarts automatically. Commands can change files and disrupt " +
-                    "the owning app.",
+                "Runs once. Can change files and disrupt the owning app.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -304,11 +310,6 @@ private fun DeleteCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Delete workspace", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Permanently remove this workspace and its files.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             when {
                 workspace.deleting -> BusyRow("Deleting ${workspace.name}…")
                 workspace.deleteError != null ->

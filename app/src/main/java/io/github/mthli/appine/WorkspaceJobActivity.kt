@@ -189,7 +189,7 @@ private fun JobsContent(
                     )
                 }
             }
-            item("summary") { JobsSummaryCard(usage) }
+            item("summary") { JobsSummaryCard(usage, hasHistory = finished.isNotEmpty()) }
             jobCards(active, now, onStop)
             if (!exempt) {
                 item("background") {

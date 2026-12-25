@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -27,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -44,15 +44,17 @@ private const val NEARLY_FULL = 0.85f
 
 /** What is running and how much of the memory workspaces share it holds. */
 @Composable
-internal fun JobsSummaryCard(usage: JobsUsage) {
+internal fun JobsSummaryCard(
+    usage: JobsUsage,
+    hasHistory: Boolean,
+) {
     if (usage.workspaces.isEmpty()) {
         EmptyCard(
             title = usage.headline(),
-            message = "Commands that you or a connected app run in a workspace appear here.",
+            message = "Commands run by you or a connected app appear here.".takeUnless { hasHistory },
         )
         return
     }
-    val used = usage.memoryUsed()
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("jobs-summary"),
         shape = MaterialTheme.shapes.large,
@@ -64,7 +66,7 @@ internal fun JobsSummaryCard(usage: JobsUsage) {
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.titleLargeEmphasized,
             )
-            if (used > 0 && usage.memoryPool > 0) MemoryMeter(used, usage.memoryPool)
+            if (usage.memoryUsed() > 0 && usage.memoryPool > 0) MemoryMeter(usage)
             if (usage.workspaces.size > 1) {
                 usage.workspaces.forEach { workspace ->
                     Text(
@@ -78,11 +80,8 @@ internal fun JobsSummaryCard(usage: JobsUsage) {
 }
 
 @Composable
-private fun MemoryMeter(
-    used: Long,
-    pool: Long,
-) {
-    val share = (used.toFloat() / pool).coerceAtMost(1f)
+private fun MemoryMeter(usage: JobsUsage) {
+    val share = (usage.memoryUsed().toFloat() / usage.memoryPool).coerceAtMost(1f)
     val nearlyFull = share >= NEARLY_FULL
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LinearProgressIndicator(
@@ -91,13 +90,10 @@ private fun MemoryMeter(
             color = if (nearlyFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.surface,
         )
-        Text(
-            "${memoryText(used)} of the ${memoryText(pool)} workspaces can use now",
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        Text(usage.memoryOfPool(), style = MaterialTheme.typography.bodyMedium)
         if (nearlyFull) {
             Text(
-                "Memory is nearly full. Stop a command, or one may be killed.",
+                "Memory nearly full. Commands may be killed.",
                 style = MaterialTheme.typography.bodyMediumEmphasized,
             )
         }
@@ -115,10 +111,16 @@ internal fun WorkspaceUsageCard(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.primaryContainer,
     ) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Active now", style = MaterialTheme.typography.titleMedium)
-            Text(usage.statusText(), style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = onOpenJobs) { Text("View jobs") }
+        Row(
+            modifier = Modifier.clickable(onClickLabel = "View jobs", onClick = onOpenJobs).padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                usage.statusText(),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Chevron()
         }
     }
 }
@@ -145,22 +147,36 @@ internal fun JobCard(
     ) {
         Column(modifier = toggle.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             JobHeading(row, expanded, expandable = output.isNotEmpty())
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    jobStateLabel(row),
-                    modifier =
-                        Modifier
-                            .testTag("job-${row.jobId}-state")
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.bodyMediumEmphasized,
-                    color = jobStateColor(row.status),
-                )
-                if (timing.isNotEmpty()) JobDetail(timing)
-            }
+            JobStatus(row, timing)
             row.status.reason?.let { JobDetail(it) }
             JobOutput(output, expanded, preview = !row.status.state.terminal)
             JobStopButton(row, onStop)
         }
+    }
+}
+
+/** The "Finished" heading already says a run succeeded, so only its timing shows; screen readers hear both. */
+@Composable
+private fun JobStatus(
+    row: WorkspaceJobs.Row,
+    timing: String,
+) {
+    val state = jobStateLabel(row)
+    if (row.status.exitCode == 0 && !row.keepRunning && timing.isNotEmpty()) {
+        JobDetail(timing, Modifier.semantics { contentDescription = "$state, $timing" })
+        return
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            state,
+            modifier =
+                Modifier
+                    .testTag("job-${row.jobId}-state")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMediumEmphasized,
+            color = jobStateColor(row.status),
+        )
+        if (timing.isNotEmpty()) JobDetail(timing)
     }
 }
 
@@ -196,9 +212,13 @@ private fun JobHeading(
 }
 
 @Composable
-private fun JobDetail(text: String) {
+private fun JobDetail(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
     Text(
         text,
+        modifier = modifier,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -277,7 +297,7 @@ internal fun jobTiming(
     val ended = row.endedAt
     return when {
         !row.status.state.terminal -> elapsed(now - started)
-        ended != null -> "took ${elapsed(ended - started)} · ${ago(ended, now)}"
+        ended != null -> "${elapsed(ended - started)} · ${ago(ended, now)}"
         else -> "started ${ago(started, now)}"
     }
 }
@@ -291,5 +311,11 @@ private fun ago(
     if (now - time < DateUtils.MINUTE_IN_MILLIS) {
         "just now"
     } else {
-        DateUtils.getRelativeTimeSpanString(time, now, DateUtils.MINUTE_IN_MILLIS).toString()
+        DateUtils
+            .getRelativeTimeSpanString(
+                time,
+                now,
+                DateUtils.MINUTE_IN_MILLIS,
+                DateUtils.FORMAT_ABBREV_RELATIVE,
+            ).toString()
     }

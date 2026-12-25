@@ -43,13 +43,15 @@ internal data class JobsUsage(
 
     fun memoryUsed(): Long = workspaces.sumOf { it.memoryUsed }
 
+    fun memoryOfPool(): String = "${memoryUsed() / MIB} of ${memoryText(memoryPool)}"
+
     fun headline(): String {
         val running = running()
         val waiting = workspaces.sumOf { it.waiting }
         return when {
             running > 0 -> "${commands(running)} running"
             waiting > 0 -> "${commands(waiting)} waiting to restart"
-            workspaces.isNotEmpty() -> "Kept open by a connected app"
+            workspaces.isNotEmpty() -> "App connected"
             else -> "Nothing running"
         }
     }
