@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package io.github.mthli.appine.servicehost
 
 import android.content.Context
@@ -11,11 +13,19 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
@@ -94,71 +106,105 @@ class WorkspaceApprovalActivity : ComponentActivity() {
 }
 
 @Composable
-private fun WorkspaceApprovalDialog(
+internal fun WorkspaceApprovalDialog(
     approval: AppWorkspaces.ApprovalInfo,
     onDecide: (Boolean) -> Unit,
 ) {
     var busy by rememberSaveable { mutableStateOf(false) }
-    val icon = rememberAppIcon(approval.packageName)
+    val decide = { allow: Boolean ->
+        busy = true
+        onDecide(allow)
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) onDecide(false) },
+        // The app chooses its own name, so the name stays out of the question.
         title = { Text("Allow workspace access?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    icon?.let {
-                        Image(
-                            bitmap = it,
-                            contentDescription = approval.label,
-                            modifier = Modifier.size(48.dp),
-                        )
-                    }
-                    Column {
-                        Text(approval.label, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            approval.packageName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Text("Certificate fingerprint: ${approval.certDigest}")
-                Text("Workspace: ${approval.workspace}")
-                if (approval.network) {
-                    Text("Network: allow this workspace to reach the internet through Porthole.")
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    busy = true
-                    onDecide(true)
-                },
-                enabled = !busy,
-            ) {
-                Text("Allow access")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    busy = true
-                    onDecide(false)
-                },
-                enabled = !busy,
-            ) {
-                Text("Don’t allow")
-            }
-        },
+        text = { ApprovalDetails(approval) },
+        confirmButton = { ApprovalButtons(enabled = !busy, onDecide = decide) },
         properties = DialogProperties(dismissOnClickOutside = false),
     )
 }
 
-private const val APPROVAL_ICON_PX = 48
+@Composable
+private fun ApprovalDetails(approval: AppWorkspaces.ApprovalInfo) {
+    val type = MaterialTheme.typography
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            rememberAppIcon(approval.packageName)?.let {
+                Image(bitmap = it, contentDescription = null, modifier = Modifier.size(56.dp))
+            }
+            Column {
+                Text(
+                    approval.label,
+                    style = type.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(approval.packageName, style = type.bodySmall)
+            }
+        }
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLowest) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Fact("Workspace: ${approval.workspace}", "The app can run commands and connect to ports here.")
+                if (approval.network) {
+                    Fact("Internet access", "Allowing access also turns this on for the workspace.")
+                }
+                Fact("Certificate fingerprint", approval.certDigest, FontFamily.Monospace)
+            }
+        }
+        Text("You can detach the app later in Porthole.", style = type.bodyMedium)
+    }
+}
+
+@Composable
+private fun Fact(
+    title: String,
+    detail: String,
+    font: FontFamily? = null,
+) {
+    val type = MaterialTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = type.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            detail,
+            style = if (font == null) type.bodyMedium else type.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontFamily = font,
+        )
+    }
+}
+
+/** Both answers look alike, so the dialog does not push the user towards granting access. */
+@Composable
+private fun ApprovalButtons(
+    enabled: Boolean,
+    onDecide: (Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((label, allow) in listOf("Allow access" to true, "Don’t allow" to false)) {
+            FilledTonalButton(
+                onClick = { onDecide(allow) },
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                enabled = enabled,
+            ) {
+                Text(label)
+            }
+        }
+    }
+}
+
+private const val APPROVAL_ICON_PX = 192
 
 @Composable
 private fun rememberAppIcon(packageName: String): ImageBitmap? {

@@ -154,7 +154,7 @@ class WorkspaceAppTest {
         device.expectText("Allow workspace access?")
         device.expectText("Porthole Client", partial = true)
         device.expectText(clientOwner()!!.certDigest, partial = true)
-        device.expectText("Network: allow this workspace", partial = true)
+        device.expectText("Internet access")
         device.clickText("Allow access")
         device.expectText("Workspace access granted.")
 
