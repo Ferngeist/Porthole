@@ -1026,6 +1026,12 @@ internal class WorkspaceJobs private constructor(
 
     val ports = Ports()
 
+    /** Ports the user opened to a browser; they hold no machine up by themselves. */
+    val localPorts =
+        WorkspaceLocalPorts { workspace, port, client ->
+            WorkspaceRelay.join(client, ports.open(workspace, port))
+        }
+
     @Synchronized
     fun list(): List<Row> {
         val linked = jobs.values.mapNotNullTo(mutableSetOf()) { it.keepId }

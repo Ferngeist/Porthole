@@ -46,6 +46,20 @@ If you cloned without `--recursive`, run `git submodule update --init` first.
 
 The first build downloads the Debian 13 root filesystem (47.5 MB) with `scripts/fetch-seed`, which checks it against the SHA-256 pinned in that script, and packages it with `libappine.so`. The APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
+## Reach a workspace's server from outside it
+
+Start the server as a workspace command, listening on `127.0.0.1` or `0.0.0.0`. On the workspace's
+screen, enter its port under **External access** and tap **Open port**, then **Open in browser**.
+Porthole serves it at `127.0.0.1` on the phone, on the same port number when that is free and
+1024 or higher. Any app on the phone can connect while the port is open.
+
+To reach it from other devices, turn on **Allow other devices** before opening the port, and use the
+`http://` address Porthole shows. The phone must be on Wi-Fi or Ethernet. The connection isn't
+encrypted and anyone on that network can connect, so use a server that asks for a password. Reopen
+the port after the phone changes network.
+
+Ports close when you close them, detach or delete the workspace, or Porthole's process ends.
+
 ## Connect from another Android app
 
 An app asks Porthole for an app-owned workspace, installs and runs its gateway, connects to a

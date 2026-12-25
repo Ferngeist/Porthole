@@ -56,10 +56,12 @@ import androidx.compose.ui.unit.dp
 internal fun WorkspaceDetails(
     workspace: WorkspaceUi,
     usage: WorkspaceUsage?,
+    localPorts: List<LocalPort>,
     onClose: () -> Unit,
     onOpenJobs: () -> Unit,
     onCommandChange: (String) -> Unit,
     onNetworkChange: (Boolean) -> Unit,
+    onLocalPortChange: (port: Int, access: LocalPortAccess?) -> Unit,
     onRun: () -> Unit,
     onRetryBlockedRun: () -> Unit,
     onDetach: () -> Unit,
@@ -88,7 +90,7 @@ internal fun WorkspaceDetails(
         ScreenColumn(padding) {
             RunCard(workspace, onCommandChange, onRun, onRetryBlockedRun, editable)
             workspace.runId?.let { WorkspaceRunResult(it) }
-            WorkspaceSettings(workspace, onNetworkChange, onDetach, editable)
+            WorkspaceSettings(workspace, localPorts, onNetworkChange, onLocalPortChange, onDetach, editable)
             DeleteWorkspace(workspace, onDelete)
         }
     }
@@ -192,7 +194,9 @@ private fun StatusMessage(text: String) {
 @Composable
 private fun WorkspaceSettings(
     workspace: WorkspaceUi,
+    localPorts: List<LocalPort>,
     onNetworkChange: (Boolean) -> Unit,
+    onLocalPortChange: (port: Int, access: LocalPortAccess?) -> Unit,
     onDetach: () -> Unit,
     editable: Boolean,
 ) {
@@ -202,6 +206,9 @@ private fun WorkspaceSettings(
         }
         SettingsRow(index = 1) {
             NetworkSetting(workspace.network, onNetworkChange, editable)
+        }
+        SettingsRow(index = 2) {
+            LocalPortSetting(localPorts, onLocalPortChange, editable)
         }
         workspace.settingsMessage?.let { message ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { StatusMessage(message) }
@@ -216,7 +223,7 @@ private fun SettingsRow(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = ListItemDefaults.segmentedShapes(index, count = 2).shape,
+        shape = ListItemDefaults.segmentedShapes(index, count = 3).shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         content = content,
     )

@@ -49,6 +49,8 @@ internal class PortholeViewModel(
     private val networkSwitch = WorkspaceNetworkSwitch(application)
     private val _state = MutableStateFlow(PortholeUiState(workspace = restoredWorkspace()))
     val state: StateFlow<PortholeUiState> = _state.asStateFlow()
+    val localPorts: StateFlow<Map<String, List<LocalPort>>>
+        get() = WorkspaceJobs.get(getApplication()).localPorts.open
 
     private var loadingNames = false
     private var submittingRun = false
@@ -216,6 +218,32 @@ internal class PortholeViewModel(
                             settingsMessage = "Porthole couldn't save this change. Tap Internet access again.",
                         )
                     }
+                }
+            }
+        }
+    }
+
+    /** Opens a guest port to [access], or closes it when null. */
+    fun onLocalPortChange(
+        port: Int,
+        access: LocalPortAccess?,
+    ) {
+        val name = _state.value.workspace?.name ?: return
+        viewModelScope.launch {
+            val result =
+                withContext(workspaceDispatcher) {
+                    val ports = WorkspaceJobs.get(getApplication()).localPorts
+                    runCatching {
+                        when (access) {
+                            LocalPortAccess.PHONE -> ports.open(name, port)
+                            LocalPortAccess.NETWORK -> ports.open(name, port, networkAddress(getApplication()))
+                            null -> ports.close(name, port)
+                        }
+                    }
+                }
+            _state.update {
+                it.updateWorkspace(name) { workspace ->
+                    workspace.copy(settingsMessage = result.exceptionOrNull()?.let(::message))
                 }
             }
         }

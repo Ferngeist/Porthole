@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 private const val SCREEN_SLIDE_DIVISOR = 8
 
@@ -80,6 +81,7 @@ internal fun PortholeApp(
 
     val context = LocalContext.current
     val usage by rememberJobsUsage()
+    val localPorts by viewModel.localPorts.collectAsStateWithLifecycle()
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     Box(Modifier.fillMaxSize().imePadding()) {
@@ -102,12 +104,14 @@ internal fun PortholeApp(
                 WorkspaceDetails(
                     workspace = workspace,
                     usage = usage.workspaces.find { it.workspaceId == workspace.name },
+                    localPorts = localPorts[workspace.name].orEmpty(),
                     onClose = viewModel::closeWorkspace,
                     onOpenJobs = {
                         context.startActivity(Intent(context, WorkspaceJobActivity::class.java))
                     },
                     onCommandChange = viewModel::onCommandChange,
                     onNetworkChange = viewModel::onNetworkChange,
+                    onLocalPortChange = viewModel::onLocalPortChange,
                     onRun = viewModel::runCommand,
                     onRetryBlockedRun = viewModel::retryBlockedRun,
                     onDetach = viewModel::detachWorkspace,

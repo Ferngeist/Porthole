@@ -200,8 +200,12 @@ stream.use {
 }
 ```
 
-The descriptor is a bidirectional byte stream to the guest's loopback port. There is no inbound
-network listener outside the guest. Close the descriptor when finished: an open stream keeps the
+The descriptor is a bidirectional byte stream to the guest's loopback port. Nothing outside the
+guest listens for it unless the user opens that port under **External access** in Porthole. That
+serves it to every app on the phone or, if the user chooses, to every device on the local network,
+until it is closed, the workspace is detached or deleted, or Porthole's process ends. Authenticate
+requests in the gateway rather than relying on the port being private. Close the descriptor when
+finished: an open stream keeps the
 workspace's worker alive. Opening a stream can fail with `FileNotFoundException` for several
 reasons: missing or revoked grant, no running machine, nothing listening on the port, or too
 many streams. A stream failure alone does not establish revocation: call `workspace` to

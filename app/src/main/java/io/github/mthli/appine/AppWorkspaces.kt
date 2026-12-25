@@ -272,6 +272,7 @@ internal class AppWorkspaces private constructor(
         val record = owners.record(workspace)
         if (record != null && !owners.remove(workspace)) return false
         val jobs = WorkspaceJobs.get(appContext)
+        jobs.localPorts.closeAll(workspace)
         if (destroy) jobs.appCommands.blockAdmission(workspace)
         val owner = if (destroy) null else record?.owner
         if (destroy || owner != null) jobs.appCommands.stopWorkspace(workspace, owner, destroy)

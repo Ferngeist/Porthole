@@ -21,6 +21,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.net.Socket
 import java.util.UUID
 
 /** A stream to a workspace port reaches a listener that any workspace command started. */
@@ -109,6 +110,24 @@ class WorkspacePortTest {
     fun noRunningCommandMeansNoStream() =
         withApp {
             assertThrows(FileNotFoundException::class.java) { jobs.ports.open(workspace, PORT) }
+        }
+
+    @Test
+    fun aLocalPortCarriesAPhoneConnectionToTheListenerUntilItIsClosed() =
+        withApp {
+            startListener("/bin/cat")
+            jobs.localPorts.open(workspace, PORT)
+            val local =
+                jobs.localPorts.open.value
+                    .getValue(workspace)
+                    .single()
+            Socket("127.0.0.1", local.localPort).use { socket ->
+                socket.soTimeout = TIMEOUT.toInt()
+                socket.getOutputStream().write("ping\n".toByteArray())
+                assertEquals("ping", socket.getInputStream().bufferedReader().readLine())
+                jobs.localPorts.close(workspace, PORT)
+                assertEquals(-1, socket.getInputStream().read())
+            }
         }
 
     private fun state(id: String): WorkspaceJobs.State = row(id).status.state

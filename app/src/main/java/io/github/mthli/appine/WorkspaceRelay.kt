@@ -6,6 +6,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import java.io.IOException
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -13,16 +14,16 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class WorkspaceRelay private constructor(
     private val appSide: ParcelFileDescriptor,
     private val guestSide: ParcelFileDescriptor,
-) {
+) : LocalConnection {
     private val closed = AtomicBoolean()
     private val remaining = AtomicInteger(2)
 
-    fun start(onFinished: () -> Unit) {
+    override fun start(onFinished: () -> Unit) {
         pump(appSide, guestSide, onFinished)
         pump(guestSide, appSide, onFinished)
     }
 
-    fun close() {
+    override fun close() {
         if (!closed.compareAndSet(false, true)) return
         for (side in listOf(appSide, guestSide)) {
             runCatching { Os.shutdown(side.fileDescriptor, OsConstants.SHUT_RDWR) }
@@ -95,6 +96,16 @@ internal class WorkspaceRelay private constructor(
         private const val BUFFER_BYTES = 32 * 1024
         private const val HANGUP_POLL_MS = 1_000
         private const val STACK_BYTES = 128L * 1024
+
+        /** Joins [client] to an open workspace [stream] and takes over both. */
+        fun join(
+            client: Socket,
+            stream: ParcelFileDescriptor,
+        ): WorkspaceRelay {
+            // fromSocket duplicates the descriptor, so the socket object itself is done with.
+            val side = client.use(ParcelFileDescriptor::fromSocket)
+            return WorkspaceRelay(side, stream)
+        }
 
         fun create(): Ends {
             val app = ParcelFileDescriptor.createSocketPair()
