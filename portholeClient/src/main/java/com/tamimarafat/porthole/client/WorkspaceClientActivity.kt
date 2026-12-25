@@ -35,6 +35,9 @@ private const val COMMAND_POLL_MS = 50L
 private const val MAX_RESPONSE_BYTES = 8 * 1024
 private const val MAX_PORT = 65_535
 
+/** A long script must not push the status text off the screen. */
+private const val MAX_FIELD_LINES = 3
+
 /** Gets an app-owned workspace, runs commands in it, connects to its port and reconnects. */
 class WorkspaceClientActivity : ComponentActivity() {
     private val calls = Executors.newSingleThreadExecutor()
@@ -103,6 +106,7 @@ class WorkspaceClientActivity : ComponentActivity() {
         EditText(this).apply {
             setHint(label)
             setText(intent.getStringExtra(extra) ?: fallback)
+            maxLines = MAX_FIELD_LINES
         }
 
     private fun button(
