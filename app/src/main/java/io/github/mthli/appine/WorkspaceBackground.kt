@@ -19,6 +19,8 @@ private const val SIGKILL = 9
 private const val SHELL_SIGNAL = 128
 private const val MIB = 1024 * 1024
 
+internal fun memoryText(bytes: Long): String = "${bytes / MIB} MB"
+
 /**
  * The workspace's OOM killer ends a program with SIGKILL: the worker reports that as -9, or as 137
  * when a shell around it exits with its child's status.
@@ -28,7 +30,7 @@ internal fun killedReason(
     memoryPool: Long,
 ): String? =
     if (exit == -SIGKILL || exit == SHELL_SIGNAL + SIGKILL) {
-        "Killed. If it ran out of memory, workspaces share ${memoryPool / MIB} MB."
+        "Killed. If it ran out of memory, workspaces share ${memoryText(memoryPool)}."
     } else {
         null
     }

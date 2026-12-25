@@ -215,7 +215,7 @@ internal class PortholeViewModel(
         }
     }
 
-    /** Starts a one-shot diagnostic as the user; output and stop live on the Jobs tab. */
+    /** Starts a one-shot diagnostic as the user; output and stop live on the Jobs screen. */
     fun runCommand() {
         val current = _state.value.workspace ?: return
         if (current.blockedRun != null || current.command.isBlank()) return
@@ -420,7 +420,7 @@ internal fun actionableStart(code: WorkspaceJobs.StartCode): Boolean =
 
 internal fun startMessage(code: WorkspaceJobs.StartCode): String =
     when (code) {
-        WorkspaceJobs.StartCode.ACCEPTED -> "Started. Follow its output on the Jobs tab."
+        WorkspaceJobs.StartCode.ACCEPTED -> "Started. Tap Jobs to follow its output."
         WorkspaceJobs.StartCode.ACTIVATION_REQUIRED ->
             "Android blocked Porthole's foreground job service. Allow background running or open app settings, then retry."
         WorkspaceJobs.StartCode.SERVICE_UNAVAILABLE ->

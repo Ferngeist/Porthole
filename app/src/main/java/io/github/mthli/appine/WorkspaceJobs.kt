@@ -84,6 +84,10 @@ internal class WorkspaceJobs private constructor(
         val pending: Boolean = false,
         /** Stable keep-running command id; Stop must use it because a restart changes [jobId]. */
         val keepId: String? = null,
+        val command: List<String> = emptyList(),
+        /** Wall-clock times; a pending command has neither, and a run cut short by Porthole's death has no end. */
+        val startedAt: Long? = null,
+        val endedAt: Long? = null,
     )
 
     data class Located(
@@ -121,6 +125,21 @@ internal class WorkspaceJobs private constructor(
         var outputSavedAt = 0L
         var launch = Launch.NOT_STARTED
         var generation: Generation? = null
+        var endedAt: Long? = null
+        private var shown = ""
+        private var shownEnd = 0L
+
+        /**
+         * The last [SHOWN_TAIL] retained bytes, decoded again only after new output; a split UTF-8 sequence at
+         * the start decodes as U+FFFD.
+         */
+        fun tail(): String {
+            if (shownEnd != output.end) {
+                shownEnd = output.end
+                shown = output.read(maxOf(0L, shownEnd - SHOWN_TAIL), SHOWN_TAIL).bytes.toString(Charsets.UTF_8)
+            }
+            return shown
+        }
     }
 
     /** How far a job's first launch has got; anything but a reply-confirmed launch is uncertain. */
@@ -600,6 +619,26 @@ internal class WorkspaceJobs private constructor(
     /** The isolated workers by workspace. */
     internal val liveWorkers: Map<String, Machine>
         @Synchronized get() = generations.mapNotNull { (id, generation) -> generation.worker?.let { id to it } }.toMap()
+
+    /** What holds the phone's memory now, by workspace; cheaper than [list], which carries output. */
+    val usage: JobsUsage
+        @Synchronized get() {
+            val live = jobs.values.filter { !it.status.state.terminal }
+            val liveKeeps = live.mapNotNullTo(mutableSetOf()) { it.keepId }
+            val waiting = keepRunning.all().filter { it.id !in liveKeeps }
+            val workspaces =
+                (generations.keys + waiting.map { it.workspaceId }).sorted().map { id ->
+                    val generation = generations[id]
+                    WorkspaceUsage(
+                        workspaceId = id,
+                        running = live.count { it.workspaceId == id },
+                        waiting = waiting.count { it.workspaceId == id },
+                        connected = generation?.streams?.isEmpty == false,
+                        memoryUsed = generation?.memoryUsed ?: 0L,
+                    )
+                }
+            return JobsUsage(workspaces.filter { it.running > 0 || it.waiting > 0 || it.connected }, pool.size())
+        }
     private val history = context.getSharedPreferences("workspace-job-history-v3", Context.MODE_PRIVATE)
     private val jobs = linkedMapOf<String, Job>()
     private val generations = mutableMapOf<String, Generation>()
@@ -670,6 +709,7 @@ internal class WorkspaceJobs private constructor(
             }
         job.status = Status(state ?: State.INTERRUPTED, saved.optIntOrNull("exit"), end, reason)
         job.restored = true
+        job.endedAt = saved.optLongOrNull("ended")
         if (state == null) history.edit { putString(id, entry(job)) }
         return job
     }
@@ -1003,6 +1043,7 @@ internal class WorkspaceJobs private constructor(
                         owner = it.owner,
                         pending = true,
                         keepId = it.id,
+                        command = it.argv,
                     )
                 }
         val history =
@@ -1012,10 +1053,13 @@ internal class WorkspaceJobs private constructor(
                         it.id,
                         it.name,
                         it.status,
-                        tail(it),
+                        it.tail(),
                         it.keepId != null,
                         it.owner,
                         keepId = it.keepId,
+                        command = it.command,
+                        startedAt = it.admittedAt,
+                        endedAt = it.endedAt,
                     )
                 }.asReversed()
         return pending + history
@@ -1226,13 +1270,6 @@ internal class WorkspaceJobs private constructor(
 
     internal val appCommands = AppCommands()
 
-    /** The last [SHOWN_TAIL] retained bytes; a split UTF-8 sequence at the start decodes as U+FFFD. */
-    private fun tail(job: Job): String =
-        job.output
-            .read(maxOf(0L, job.output.end - SHOWN_TAIL), SHOWN_TAIL)
-            .bytes
-            .toString(Charsets.UTF_8)
-
     @Synchronized
     fun stopFromHost(jobId: String) {
         val job = jobs[jobId]
@@ -1315,6 +1352,7 @@ internal class WorkspaceJobs private constructor(
         job.argv = null
         job.status = status
         job.generation = null
+        job.endedAt = System.currentTimeMillis()
         history.edit { putString(job.id, entry(job)) }
         job.keepId?.takeUnless { job.stop }?.let {
             restarts.schedule(
@@ -1340,6 +1378,7 @@ internal class WorkspaceJobs private constructor(
             .put("argv", JSONArray(job.command))
             .put("cwd", job.cwd)
             .put("admitted", job.admittedAt)
+            .put("ended", job.endedAt ?: JSONObject.NULL)
             .put("state", if (job.status.state.terminal) job.status.state.name else "")
             .put("exit", job.status.exitCode ?: JSONObject.NULL)
             .put("end", job.status.finalOffset ?: JSONObject.NULL)
@@ -1349,7 +1388,7 @@ internal class WorkspaceJobs private constructor(
                     put("ownerPackage", it.packageName)
                     put("ownerDigest", it.certDigest)
                 }
-            }.put("tail", tail(job))
+            }.put("tail", job.tail())
             .toString()
 
     companion object {

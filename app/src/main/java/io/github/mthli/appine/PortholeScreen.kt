@@ -23,6 +23,8 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -76,6 +80,7 @@ internal fun PortholeApp(
     }
 
     val context = LocalContext.current
+    val usage by rememberJobsUsage()
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     Box(Modifier.fillMaxSize().imePadding()) {
@@ -97,6 +102,7 @@ internal fun PortholeApp(
             if (workspace != null) {
                 WorkspaceDetails(
                     workspace = workspace,
+                    usage = usage.workspaces.find { it.workspaceId == workspace.name },
                     onClose = viewModel::closeWorkspace,
                     onOpenJobs = {
                         context.startActivity(Intent(context, WorkspaceJobActivity::class.java))
@@ -111,6 +117,7 @@ internal fun PortholeApp(
             } else {
                 PortholeTabs(
                     state = state,
+                    usage = usage,
                     onOpenWorkspace = viewModel::openWorkspace,
                     onRefreshNames = viewModel::refreshNames,
                     tab = PortholeTab.entries[tabIndex],
@@ -125,6 +132,7 @@ internal fun PortholeApp(
 @Composable
 private fun PortholeTabs(
     state: PortholeUiState,
+    usage: JobsUsage,
     onOpenWorkspace: (String) -> Unit,
     onRefreshNames: () -> Unit,
     tab: PortholeTab,
@@ -134,27 +142,26 @@ private fun PortholeTabs(
         onTab(PortholeTab.Workspaces)
     }
     val bottomBar: @Composable () -> Unit = {
-        PortholeNavigationBar(selected = tab, onSelect = onTab)
+        PortholeNavigationBar(selected = tab, running = usage.running(), onSelect = onTab)
     }
     when (tab) {
         PortholeTab.Workspaces ->
             WorkspacesRoute(
                 state = state,
+                usage = usage,
                 onOpenWorkspace = onOpenWorkspace,
                 onRefreshNames = onRefreshNames,
                 bottomBar = bottomBar,
             )
         PortholeTab.Jobs ->
-            WorkspaceJobsScreen(
-                onBack = { onTab(PortholeTab.Workspaces) },
-                bottomBar = bottomBar,
-            )
+            WorkspaceJobsScreen(bottomBar = bottomBar)
     }
 }
 
 @Composable
 private fun PortholeNavigationBar(
     selected: PortholeTab,
+    running: Int,
     onSelect: (PortholeTab) -> Unit,
 ) {
     NavigationBar {
@@ -162,7 +169,22 @@ private fun PortholeNavigationBar(
             NavigationBarItem(
                 selected = tab == selected,
                 onClick = { onSelect(tab) },
-                icon = { Icon(tab.icon, contentDescription = null) },
+                icon = {
+                    BadgedBox(
+                        badge = {
+                            if (tab == PortholeTab.Jobs && running > 0) {
+                                Badge(
+                                    modifier = Modifier.semantics { contentDescription = "$running running" },
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                ) {
+                                    Text("$running")
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(tab.icon, contentDescription = null)
+                    }
+                },
                 label = {
                     // Fixed slots can't fit a scaled "Workspaces" at 200%; fit one line.
                     BasicText(
@@ -186,6 +208,7 @@ private fun PortholeNavigationBar(
 @Composable
 private fun WorkspacesRoute(
     state: PortholeUiState,
+    usage: JobsUsage,
     onOpenWorkspace: (String) -> Unit,
     onRefreshNames: () -> Unit,
     bottomBar: @Composable () -> Unit,
@@ -218,7 +241,7 @@ private fun WorkspacesRoute(
             state.openError?.let { message ->
                 ErrorPanel(title = "Couldn't open workspace", message = message)
             }
-            WorkspaceList(state, onRefreshNames, onOpenWorkspace)
+            WorkspaceList(state, usage, onRefreshNames, onOpenWorkspace)
         }
     }
 }
@@ -226,6 +249,7 @@ private fun WorkspacesRoute(
 @Composable
 private fun WorkspaceList(
     state: PortholeUiState,
+    usage: JobsUsage,
     onRefreshNames: () -> Unit,
     onOpenWorkspace: (String) -> Unit,
 ) {
@@ -258,6 +282,7 @@ private fun WorkspaceList(
                             WorkspaceRow(
                                 name = name,
                                 owner = state.owners[name],
+                                usage = usage.workspaces.find { it.workspaceId == name },
                                 opening = state.openingName == name,
                                 enabled = state.openingName == null,
                                 onClick = { onOpenWorkspace(name) },
@@ -279,6 +304,7 @@ private fun WorkspaceList(
 private fun WorkspaceRow(
     name: String,
     owner: AppWorkspaces.OwnerInfo?,
+    usage: WorkspaceUsage?,
     opening: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -301,7 +327,10 @@ private fun WorkspaceRow(
         badgeContainer = MaterialTheme.colorScheme.primaryContainer,
         badgeContent = MaterialTheme.colorScheme.onPrimaryContainer,
         title = name,
-        supporting = owner?.let { "Owned by ${it.label}" },
+        supporting =
+            listOfNotNull(usage?.statusText(), owner?.let { "Owned by ${it.label}" })
+                .joinToString(" · ")
+                .ifEmpty { null },
         enabled = enabled,
         onClick = onClick,
         trailing = {

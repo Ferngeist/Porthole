@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun WorkspaceDetails(
     workspace: WorkspaceUi,
+    usage: WorkspaceUsage?,
     onClose: () -> Unit,
     onOpenJobs: () -> Unit,
     onCommandChange: (String) -> Unit,
@@ -92,6 +93,7 @@ internal fun WorkspaceDetails(
         ScreenColumn(padding) {
             val owner = workspace.owner
             val editable = !workspace.deleting && workspace.deleteError == null
+            if (usage != null) WorkspaceUsageCard(usage, onOpenJobs)
             if (owner != null) OwnerCard(owner, onDetach, editable) else UnownedCard()
             NetworkCard(workspace, onNetworkChange, editable)
             AdvancedCard(

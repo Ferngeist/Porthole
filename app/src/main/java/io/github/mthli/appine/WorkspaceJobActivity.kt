@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +45,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,18 +54,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-private const val REFRESH_INTERVAL_MS = 300L
-private const val DISPLAY_JOB_ID_LENGTH = 8
+private const val REFRESH_INTERVAL_MS = 500L
 
 class WorkspaceJobActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,6 +86,8 @@ internal fun WorkspaceJobsScreen(
     val context = LocalContext.current
     val jobs = remember(context) { WorkspaceJobs.get(context) }
     var rows by remember { mutableStateOf(jobs.list()) }
+    var usage by remember { mutableStateOf(jobs.usage) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var notify by remember { mutableStateOf(WorkspaceJobService.notificationsEnabled(context)) }
     var exempt by remember { mutableStateOf(ignoresBatteryOptimizations(context)) }
     var serviceActive by remember { mutableStateOf(jobs.isActive) }
@@ -106,7 +107,10 @@ internal fun WorkspaceJobsScreen(
 
     LaunchedEffect(resumed) {
         while (resumed) {
-            rows = jobs.list()
+            val (list, current) = withContext(Dispatchers.IO) { jobs.list() to jobs.usage }
+            rows = list
+            usage = current
+            now = System.currentTimeMillis()
             serviceActive = jobs.isActive
             hasSaved = KeepRunningStore(context).all().isNotEmpty()
             delay(REFRESH_INTERVAL_MS)
@@ -124,6 +128,8 @@ internal fun WorkspaceJobsScreen(
             serviceActive = serviceActive,
             hasSaved = hasSaved,
             rows = rows,
+            usage = usage,
+            now = now,
             onStop = { jobId ->
                 jobs.stopFromHost(jobId)
                 rows = jobs.list()
@@ -151,6 +157,8 @@ private fun JobsContent(
     serviceActive: Boolean,
     hasSaved: Boolean,
     rows: List<WorkspaceJobs.Row>,
+    usage: JobsUsage,
+    now: Long,
     onStop: (String) -> Unit,
     onNotificationGrant: () -> Unit,
     onAllowBackground: () -> Unit,
@@ -158,6 +166,7 @@ private fun JobsContent(
     onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val (active, finished) = rows.partition { !it.status.state.terminal || it.keepRunning }
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
@@ -180,30 +189,41 @@ private fun JobsContent(
                     )
                 }
             }
+            item("summary") { JobsSummaryCard(usage) }
+            jobCards(active, now, onStop)
             if (!exempt) {
                 item("background") {
                     BackgroundRestrictedCard(onAllow = onAllowBackground, onOpenAppSettings = onOpenAppSettings)
                 }
             }
-
-            item("history") {
-                Text(
-                    "Job history",
-                    style = MaterialTheme.typography.headlineMediumEmphasized,
-                )
-            }
-
-            if (rows.isEmpty()) {
-                item("empty") { EmptyJobsCard() }
-            } else {
-                items(rows, key = { it.jobId }) { row ->
-                    JobCard(
-                        row = row,
-                        onStop = { onStop(row.keepId ?: row.jobId) },
-                    )
-                }
-            }
+            finishedJobs(finished, now, onStop)
         }
+    }
+}
+
+private fun LazyListScope.finishedJobs(
+    rows: List<WorkspaceJobs.Row>,
+    now: Long,
+    onStop: (String) -> Unit,
+) {
+    if (rows.isEmpty()) return
+    item("history") {
+        Text(
+            "Finished",
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleLargeEmphasized,
+        )
+    }
+    jobCards(rows, now, onStop)
+}
+
+private fun LazyListScope.jobCards(
+    rows: List<WorkspaceJobs.Row>,
+    now: Long,
+    onStop: (String) -> Unit,
+) {
+    items(rows, key = { it.jobId }) { row ->
+        JobCard(row, jobTiming(row, now), onStop = { onStop(row.keepId ?: row.jobId) })
     }
 }
 
@@ -439,130 +459,6 @@ private fun BackgroundRestrictedCard(
         }
     }
 }
-
-@Composable
-private fun EmptyJobsCard() {
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("jobs-empty"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("No jobs yet", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Jobs appear here after you run a command in a workspace.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun JobCard(
-    row: WorkspaceJobs.Row,
-    onStop: () -> Unit,
-) {
-    val state = row.status.state
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("job-${row.jobId}"),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                "${row.workspaceName} · ${row.owner?.packageName ?: "User"} · " +
-                    row.jobId.take(DISPLAY_JOB_ID_LENGTH),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                jobStateLabel(row),
-                modifier =
-                    Modifier
-                        .testTag("job-${row.jobId}-state")
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodyMedium,
-                color =
-                    when (state) {
-                        WorkspaceJobs.State.UNREACHABLE, WorkspaceJobs.State.FAILED ->
-                            MaterialTheme.colorScheme.error
-                        WorkspaceJobs.State.EXITED, WorkspaceJobs.State.STOPPED,
-                        WorkspaceJobs.State.INTERRUPTED,
-                        ->
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-            )
-            row.status.reason?.let { reason ->
-                Text(
-                    reason,
-                    modifier = Modifier.testTag("job-${row.jobId}-reason"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (row.output.isNotEmpty()) {
-                Text(
-                    row.output,
-                    modifier = Modifier.testTag("job-${row.jobId}-output"),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                )
-            }
-            JobActions(row, onStop)
-        }
-    }
-}
-
-@Composable
-private fun JobActions(
-    row: WorkspaceJobs.Row,
-    onStop: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val state = row.status.state
-        if ((!state.terminal && state != WorkspaceJobs.State.STOPPING) || row.keepRunning) {
-            FilledTonalButton(
-                onClick = onStop,
-                modifier =
-                    Modifier
-                        .testTag("job-${row.jobId}-stop")
-                        .semantics {
-                            contentDescription =
-                                "Stop ${row.workspaceName} job ${row.jobId.take(DISPLAY_JOB_ID_LENGTH)}"
-                        },
-            ) {
-                Text(if (state.terminal) "Stop restarting" else "Stop job")
-            }
-        }
-    }
-}
-
-private fun jobStateLabel(row: WorkspaceJobs.Row): String =
-    when {
-        row.pending -> "Pending restart"
-        row.keepRunning && row.status.state.terminal -> "${jobStateText(row)} · restarting soon"
-        else -> jobStateText(row)
-    }
-
-private fun jobStateText(row: WorkspaceJobs.Row): String =
-    when (row.status.state) {
-        WorkspaceJobs.State.STARTING -> "Starting"
-        WorkspaceJobs.State.RUNNING -> "Running"
-        WorkspaceJobs.State.STOPPING -> "Stopping"
-        WorkspaceJobs.State.UNREACHABLE -> "Worker unreachable"
-        WorkspaceJobs.State.EXITED -> row.status.exitCode?.let { "Exited ($it)" } ?: "Exited"
-        WorkspaceJobs.State.STOPPED -> "Stopped"
-        WorkspaceJobs.State.INTERRUPTED -> "Interrupted"
-        WorkspaceJobs.State.FAILED -> "Launch failed"
-    }
 
 private fun requestBackgroundExemption(context: Context) {
     if (ignoresBatteryOptimizations(context)) return

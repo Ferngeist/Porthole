@@ -29,6 +29,14 @@ class WorkspaceJobService : Service() {
                 if (started) main.postDelayed(this, 500)
             }
         }
+    private var shownUsage: Pair<String, String>? = null
+    private val statusUpdate =
+        object : Runnable {
+            override fun run() {
+                updateNotification()
+                if (started) main.postDelayed(this, STATUS_UPDATE_MS)
+            }
+        }
 
     override fun onBind(intent: Intent): IBinder? = null
 
@@ -42,15 +50,7 @@ class WorkspaceJobService : Service() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        val notification =
-            Notification
-                .Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_notify_more)
-                .setContentTitle("Porthole workspace jobs")
-                .setContentText("Open to view or stop workspace jobs")
-                .setContentIntent(jobs.openJobs())
-                .setOngoing(true)
-                .build()
+        val notification = notification(jobs.usage)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -61,6 +61,7 @@ class WorkspaceJobService : Service() {
         if (!started) {
             started = true
             main.post(idleCheck)
+            main.postDelayed(statusUpdate, STATUS_UPDATE_MS)
         }
         // Android restarts the service with a null intent, which brings keep-running commands back.
         return if (KeepRunningStore(this).all().isEmpty()) START_NOT_STICKY else START_STICKY
@@ -69,14 +70,44 @@ class WorkspaceJobService : Service() {
     override fun onDestroy() {
         started = false
         main.removeCallbacks(idleCheck)
+        main.removeCallbacks(statusUpdate)
         jobs.foregroundDestroyed(this)
         super.onDestroy()
+    }
+
+    private fun notification(usage: JobsUsage): Notification {
+        val (title, text) = usage.headline() to usage.notificationText()
+        shownUsage = title to text
+        val builder =
+            Notification
+                .Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.porthole_notification)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(jobs.openJobs())
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+        // Android 12 and later otherwise hide it for the first ten seconds.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
+    }
+
+    /** Reposts only on a visible change, and never brings back a notification the user swiped away. */
+    private fun updateNotification() {
+        val usage = jobs.usage
+        if (usage.headline() to usage.notificationText() == shownUsage) return
+        val manager = requireNotNull(getSystemService(NotificationManager::class.java))
+        if (manager.activeNotifications.none { it.id == NOTIFICATION }) return
+        manager.notify(NOTIFICATION, notification(usage))
     }
 
     internal companion object {
         private const val CHANNEL = "workspace-jobs"
         private const val NOTIFICATION = 7021
         private const val FOREGROUND_TIMEOUT_MS = 5_000L
+        private const val STATUS_UPDATE_MS = 1_000L
 
         /** Starts the service from a visible Porthole screen; failures leave the guidance card in place. */
         fun requestForegroundFromVisible(context: Context) {
