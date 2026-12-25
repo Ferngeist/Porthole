@@ -12,10 +12,9 @@ It uses only the public API in `porthole-api`; no Porthole internal class is ref
 
 ## Client manifest
 
-Declare Porthole's package and request Porthole's normal permission:
+Declare Porthole's package. No permission is needed:
 
 ```xml
-<uses-permission android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
 <queries>
     <package android:name="com.tamimarafat.porthole" />
 </queries>
@@ -24,6 +23,10 @@ Declare Porthole's package and request Porthole's normal permission:
 Declare the package, not the provider authority: Android 11 forgets `<provider>` queries at the
 second boot after the client is installed, and the client then cannot find Porthole until it is
 reinstalled.
+
+Porthole 0.2.0 and earlier also check `com.tamimarafat.porthole.permission.CONNECT_SERVICE`. To
+work with those versions, keep requesting it with `<uses-permission>`; Android grants it only to
+clients installed or updated while Porthole is present. Later versions ignore it.
 
 Calls go to `WorkspaceApi.URI` (`content://com.tamimarafat.porthole.discovery/workspace`) with
 `ContentResolver.call`. Port streams use `ContentResolver.openFileDescriptor` with
@@ -88,7 +91,8 @@ access is requested.
   returns granted without a dialog.
 
 Approval is one-shot and short-lived. Always launch the `PendingIntent` from a visible activity;
-do not cache it or launch it from a background service.
+do not cache it or launch it from a background service. An app can have eight keys waiting for
+approval; a request for another key cancels the oldest.
 
 ## Install the gateway and check output
 

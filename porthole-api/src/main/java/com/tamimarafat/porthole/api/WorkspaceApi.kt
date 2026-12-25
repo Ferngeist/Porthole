@@ -6,8 +6,8 @@ import android.net.Uri
  * Contract version 2 for app-owned Porthole workspaces, served by Porthole's exported provider.
  *
  * Every call identifies the caller by its Binder UID, package and signing certificate; Porthole
- * checks that identity itself and ignores caller-supplied identity values. Clients declare the
- * provider authority [AUTHORITY] under `<queries>` and request [PERMISSION] in their manifest.
+ * checks that identity itself and ignores caller-supplied identity values. Clients declare
+ * Porthole's package under `<queries>` in their manifest and need no permission.
  *
  * Calls use [URI] with extras carrying [CONTRACT] = [VERSION] (except [CONTRACT], which takes no
  * extras):
@@ -26,7 +26,6 @@ import android.net.Uri
  * bidirectional byte stream to the guest's loopback [port] in the caller's workspace.
  */
 object WorkspaceApi {
-    const val PERMISSION = "com.tamimarafat.porthole.permission.CONNECT_SERVICE"
     const val AUTHORITY = "com.tamimarafat.porthole.discovery"
     val URI: Uri = Uri.parse("content://$AUTHORITY/workspace")
 

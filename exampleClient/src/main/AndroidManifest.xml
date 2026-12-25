@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
     <queries>
         <!-- By package: Android 11 forgets <provider> queries at the second boot after install. -->
         <package android:name="com.tamimarafat.porthole" />

@@ -2,7 +2,6 @@ package io.github.mthli.appine
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import androidx.core.content.edit
 import com.tamimarafat.porthole.api.WorkspaceApi
 import java.io.File
@@ -42,15 +41,6 @@ internal class AppWorkspaces private constructor(
         val certDigest: String,
         val workspace: String,
         val network: Boolean,
-    )
-
-    private data class Pending(
-        val caller: AppCaller,
-        val key: String,
-        val network: Boolean,
-        val workspace: String,
-        val existing: Boolean,
-        val expiresAt: Long,
     )
 
     private val appContext = context.applicationContext
@@ -306,7 +296,7 @@ internal class AppWorkspaces private constructor(
     }
 
     private fun createOwned(
-        held: Pending,
+        held: PendingRequest,
         caller: AppCaller,
         owner: AppOwner,
     ): Boolean {
@@ -416,56 +406,7 @@ internal class AppWorkspaces private constructor(
         }
     }
 
-    private inner class PendingRequests {
-        private val entries = mutableMapOf<String, Pending>()
-
-        fun approval(token: String): Pending? {
-            purge()
-            return entries[token]
-        }
-
-        fun remove(token: String): Pending? {
-            purge()
-            return entries.remove(token)
-        }
-
-        fun takenExcept(
-            caller: AppCaller,
-            key: String,
-        ): List<String> =
-            entries.values
-                .filterNot {
-                    it.caller.packageName == caller.packageName &&
-                        it.caller.uid == caller.uid &&
-                        it.key == key
-                }.map { it.workspace }
-
-        fun issue(
-            caller: AppCaller,
-            key: String,
-            network: Boolean,
-            workspace: String,
-            existing: Boolean,
-        ): String {
-            purge()
-            entries.values.removeAll {
-                it.caller.packageName == caller.packageName && it.caller.uid == caller.uid && it.key == key
-            }
-            val token = UUID.randomUUID().toString()
-            val now = SystemClock.elapsedRealtime()
-            entries[token] = Pending(caller, key, network, workspace, existing, now + APPROVAL_TIMEOUT_MS)
-            return token
-        }
-
-        private fun purge() {
-            val now = SystemClock.elapsedRealtime()
-            entries.values.removeAll { it.expiresAt <= now }
-        }
-    }
-
     companion object {
-        private const val APPROVAL_TIMEOUT_MS = 120_000L
-
         @Volatile private var instance: AppWorkspaces? = null
 
         fun get(context: Context): AppWorkspaces =

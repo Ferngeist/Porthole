@@ -18,8 +18,7 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
-    <uses-permission android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
-
+    <!-- Nothing requires this. It stays declared for clients that still request it. -->
     <permission
         android:name="com.tamimarafat.porthole.permission.CONNECT_SERVICE"
         android:protectionLevel="normal" />
@@ -67,12 +66,14 @@
             android:name=".servicehost.WorkspaceApprovalActivity"
             android:excludeFromRecents="true"
             android:exported="false" />
+        <!-- No permission: Android never grants one to a client installed before Porthole.
+             WorkspaceApiHandler checks the caller and its workspace grant on every call. -->
         <provider
             android:name=".servicehost.WorkspaceApiProvider"
             android:authorities="com.tamimarafat.porthole.discovery"
             android:exported="true"
             android:grantUriPermissions="false"
-            android:permission="com.tamimarafat.porthole.permission.CONNECT_SERVICE" />
+            tools:ignore="ExportedContentProvider" />
         <!-- Remove the DUMP-guarded profile installer export. The library is runtime-only,
              so lint cannot resolve the class it names. -->
         <receiver

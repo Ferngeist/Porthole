@@ -7,7 +7,6 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
-import com.tamimarafat.porthole.api.WorkspaceApi
 
 /** Exported provider shell for contract version 2 workspace calls and port streams. */
 class WorkspaceApiProvider : ContentProvider() {
@@ -21,17 +20,13 @@ class WorkspaceApiProvider : ContentProvider() {
         extras: Bundle?,
     ): Bundle? {
         if (method !in WorkspaceApiHandler.METHODS) return null
-        requireNotNull(context).enforceCallingOrSelfPermission(WorkspaceApi.PERMISSION, null)
         return workspaceApi.call(method, arg, extras, callingPackage)
     }
 
     override fun openFile(
         uri: Uri,
         mode: String,
-    ): ParcelFileDescriptor {
-        requireNotNull(context).enforceCallingOrSelfPermission(WorkspaceApi.PERMISSION, null)
-        return workspaceApi.openFile(uri, mode, callingPackage)
-    }
+    ): ParcelFileDescriptor = workspaceApi.openFile(uri, mode, callingPackage)
 
     override fun query(
         uri: Uri,
