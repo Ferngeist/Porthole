@@ -149,7 +149,7 @@ private fun OpenPort(
     }
 }
 
-private fun browse(
+internal fun browse(
     context: Context,
     url: String,
 ) {

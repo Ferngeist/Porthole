@@ -221,12 +221,14 @@ private fun WorkspacesRoute(
         modifier = Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection),
         topBar = { PortholeTopBar("Workspaces", scroll) },
         bottomBar = bottomBar,
+        snackbarHost = { UpdateSnackbar() },
     ) { padding ->
         ScreenColumn(padding) {
             state.openError?.let { message ->
                 ErrorPanel(title = "Couldn't open workspace", message = message)
             }
             WorkspaceList(state, usage, onRefreshNames, onOpenWorkspace)
+            AppVersion()
         }
     }
 }

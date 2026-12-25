@@ -19,6 +19,9 @@ New workspaces start from Debian 13. Workspaces created from the earlier Alpine 
 Upgrading keeps existing workspaces and their guest files, including saved workspace notes.
 Workspace note editing has been removed, so unsaved editor drafts are discarded on upgrade.
 
+The installed version is at the bottom of the Workspaces tab. The first time you open Porthole each
+day, it asks GitHub for a newer release and shows a link if there is one.
+
 ## Build the native runtime
 
 You need a Linux build host with:

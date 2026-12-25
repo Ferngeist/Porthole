@@ -45,6 +45,8 @@ In `app/build.gradle.kts`, set `versionName` and `versionCode`. `0.1.0` is
 `versionCode = 1`; every published APK must increase `versionCode` by at least one,
 even for a same-name rebuild, so it can replace an installed build. Commit the bump.
 
+Name tags exactly `v<major>.<minor>.<patch>`: the app's update check ignores any other form.
+
 ## 4. Verify and build
 
 From the repository root, run the gate and build the signed APK:
